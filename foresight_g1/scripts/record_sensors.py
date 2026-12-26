@@ -8,6 +8,9 @@ LiDAR's points from above. The sensor panels show what the robot has received at
 that moment, so they are late, noisy and incomplete. `--perfect` turns that off.
 The policy does not use these sensors yet.
 
+In the LiDAR panel, the green square is where the robot believes the platform is
+now, and the white one is where it really is.
+
 The script also compares perfect measurements with the real floor and platform,
 which shows whether the sensors are mounted and scaled correctly. Videos go to
 logs/sensor_video/.
@@ -36,10 +39,13 @@ from mjlab.viewer import ViewerConfig
 from foresight_g1.environments.dynamic_playground.events import (
     move_platforms_at_speeds,
 )
+from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_HALF_SIZE_M
 from foresight_g1.scripts.check_approach import PROJECT_ROOT
+from foresight_g1.scripts.check_body_state import heading_of
 from foresight_g1.scripts.check_step_up import load_actor
 from foresight_g1.scripts.record_step_up import write_mp4
 from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
+from foresight_g1.sensors.body_state import BodyStateEstimator
 from foresight_g1.sensors.g1_sensors import (
     IMU_SITES,
     add_g1_sensors,
@@ -47,6 +53,7 @@ from foresight_g1.sensors.g1_sensors import (
     depth_points,
     lidar_points,
 )
+from foresight_g1.sensors.platform_tracker import PlatformTracker
 from foresight_g1.sensors.readings import SensorReadings
 
 PANEL_WIDTH = 480
@@ -120,6 +127,33 @@ def lidar_panel(points: torch.Tensor, quat: torch.Tensor, height: float) -> Imag
     return Image.fromarray(image)
 
 
+def draw_platform(
+    panel: Image.Image,
+    centre: torch.Tensor,
+    sides: torch.Tensor,
+    robot_heading: torch.Tensor,
+    colour: str,
+) -> None:
+    """Outline a platform on the LiDAR panel. `centre` is relative to the robot."""
+    half = PLATFORM_HALF_SIZE_M
+    corners = centre.new_tensor(
+        [[half, half], [half, -half], [-half, -half], [-half, half], [half, half]]
+    )
+
+    def turn(points: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
+        cosine, sine = angle.cos(), angle.sin()
+        x, y = points.unbind(dim=-1)
+        return torch.stack([cosine * x - sine * y, sine * x + cosine * y], dim=-1)
+
+    points = turn(turn(corners, sides) + centre, -robot_heading)
+    scale = PANEL_HEIGHT / (2 * MAP_HALF_HEIGHT_M)
+    line = [
+        (PANEL_WIDTH / 2 - left * scale, PANEL_HEIGHT / 2 - ahead * scale)
+        for ahead, left in points.tolist()
+    ]
+    ImageDraw.Draw(panel).line(line, fill=colour, width=2)
+
+
 def main() -> None:
     args = parse_args()
     configure_torch_backends()
@@ -170,6 +204,10 @@ def main() -> None:
     frames = []
     errors = {"depth camera": [], "LiDAR": []}
     readings = SensorReadings(simulation)
+    body = BodyStateEstimator(simulation, readings)
+    tracker = PlatformTracker(simulation, readings, body)
+    command = simulation.command_manager.get_term("twist")
+    platform, platform_body = command.platform, command.platform_body_ids[0]
     ages = {"Depth camera": [], "LiDAR": []}
     new_readings = {name: 0 for name in ages}
     missing = {name: [] for name in ages}
@@ -200,6 +238,8 @@ def main() -> None:
                 values.append(readings.imu(name, "acc")[0])
 
             readings.update()
+            state = body.update()
+            estimate = tracker.update()
             depth, scan = readings.depth, readings.lidar
             for name, reading in (("Depth camera", depth), ("LiDAR", scan)):
                 age = reading.age_s[0].item()
@@ -233,6 +273,22 @@ def main() -> None:
                     lidar.pos_w[0, 2].item(),
                 ),
             )
+            true_centre = platform.data.body_link_pos_w[0, platform_body, :2]
+            draw_platform(
+                panels[3],
+                true_centre - robot.data.root_link_pos_w[0, :2],
+                true_centre.new_zeros(()),
+                heading_of(robot.data.root_link_quat_w)[0],
+                "white",
+            )
+            if estimate.found[0]:
+                draw_platform(
+                    panels[3],
+                    estimate.centre[0],
+                    estimate.heading[0],
+                    heading_of(state.quat)[0],
+                    "lime",
+                )
             frame = Image.new("RGB", (2 * PANEL_WIDTH, 2 * PANEL_HEIGHT))
             for index, (panel, label) in enumerate(zip(panels, labels)):
                 panel = panel.resize((PANEL_WIDTH, PANEL_HEIGHT), Image.NEAREST)

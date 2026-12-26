@@ -46,17 +46,17 @@ FOOT_FORCE_PER_SPEED = 30.0
 SPEED_CORRECTION_TIME_S = 0.05
 
 
-class LegModel:
-    """Positions and movement of one foot, from the robot's own dimensions."""
+class Limb:
+    """A row of joints from the pelvis to one body part."""
 
     def __init__(
-        self, model: mujoco.MjModel, joint_names: list[str], foot: str, device: str
+        self, model: mujoco.MjModel, joint_names: list[str], end: str, device: str
     ):
         def tensor(values) -> torch.Tensor:
             return torch.tensor(values, dtype=torch.float32, device=device)
 
         chain = []
-        body = model.body(f"robot/{foot}").id
+        body = model.body(f"robot/{end}").id
         pelvis = model.body("robot/pelvis").id
         while body != pelvis:
             chain.insert(0, body)
@@ -67,11 +67,36 @@ class LegModel:
         self.axes = tensor(model.jnt_axis[joints])
         self.masses = tensor(model.body_mass[chain])
         self.mass_centres = tensor(model.body_ipos[chain])
-        self.sole = tensor(SOLE_M)
         names = [model.joint(joint).name.removeprefix("robot/") for joint in joints]
         self.joint_names = names
         self.columns = [joint_names.index(name) for name in names]
 
+    def poses(self, angles: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """Return the end's position and rotation, and every joint's origin, axis
+        and mass centre. Everything is in the pelvis frame."""
+        num_robots = len(angles)
+        position = torch.zeros(num_robots, 3, device=angles.device)
+        rotation = torch.eye(3, device=angles.device).expand(num_robots, 3, 3)
+        origins, axes, centres = [], [], []
+        for index, column in enumerate(self.columns):
+            position = position + rotation @ self.positions[index]
+            rotation = rotation @ self.rotations[index]
+            axis = self.axes[index].expand(num_robots, 3)
+            origins.append(position)
+            axes.append((rotation @ axis[..., None])[..., 0])
+            turn = quat_from_angle_axis(angles[:, column], axis)
+            rotation = rotation @ matrix_from_quat(turn)
+            centres.append(position + rotation @ self.mass_centres[index])
+        return (
+            position,
+            rotation,
+            torch.stack(origins, 1),
+            torch.stack(axes, 1),
+            torch.stack(centres, 1),
+        )
+
+
+class Leg(Limb):
     def solve(
         self, angles: torch.Tensor, up: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -81,31 +106,18 @@ class LegModel:
         with the sole's velocity in the first three rows and its turning rate in
         the others. `up` points away from gravity.
         """
-        num_robots, num_joints = len(angles), len(self.columns)
-        angles = angles[:, self.columns]
-        position = torch.zeros(num_robots, 3, device=angles.device)
-        rotation = torch.eye(3, device=angles.device).expand(num_robots, 3, 3)
-        origins, axes, centres = [], [], []
-        for index in range(num_joints):
-            position = position + rotation @ self.positions[index]
-            rotation = rotation @ self.rotations[index]
-            axis = self.axes[index].expand(num_robots, 3)
-            origins.append(position)
-            axes.append((rotation @ axis[..., None])[..., 0])
-            turn = quat_from_angle_axis(angles[:, index], axis)
-            rotation = rotation @ matrix_from_quat(turn)
-            centres.append(position + rotation @ self.mass_centres[index])
-        sole = position + rotation @ self.sole
-        origins, axes = torch.stack(origins, 1), torch.stack(axes, 1)
-
+        position, rotation, origins, axes, centres = self.poses(angles)
+        sole = position + rotation @ rotation.new_tensor(SOLE_M)
         jacobian = torch.cat(
             [torch.cross(axes, sole[:, None] - origins, dim=-1), axes], dim=-1
         ).transpose(1, 2)
-        holding = torch.zeros(num_robots, num_joints, device=angles.device)
-        for body, centre in enumerate(centres):
+        holding = torch.zeros(axes.shape[:2], device=angles.device)
+        for body in range(axes.shape[1]):
             # Only the joints between the pelvis and this body carry it.
             arm = torch.cross(
-                axes[:, : body + 1], centre[:, None] - origins[:, : body + 1], dim=-1
+                axes[:, : body + 1],
+                centres[:, body, None] - origins[:, : body + 1],
+                dim=-1,
             )
             holding[:, : body + 1] += (
                 self.masses[body] * GRAVITY_MPS2 * (arm @ up[..., None])[..., 0]
@@ -139,7 +151,7 @@ class BodyStateEstimator:
         self.step_dt = env.step_dt
         robot = env.scene["robot"]
         self.legs = [
-            LegModel(env.sim.mj_model, list(robot.joint_names), foot, env.device)
+            Leg(env.sim.mj_model, list(robot.joint_names), foot, env.device)
             for foot in FOOT_BODIES
         ]
         motors = list(robot.actuator_names)
