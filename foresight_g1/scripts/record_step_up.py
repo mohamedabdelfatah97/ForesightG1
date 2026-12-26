@@ -53,6 +53,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--original", type=Path, default=CHECKPOINT)
     parser.add_argument(
+        "--labels", nargs="+", help="one per panel, starting with the original model"
+    )
+    parser.add_argument(
         "--height-cm",
         type=int,
         choices=[round(level * 100) for level in PLATFORM_LEVELS_M],
@@ -82,6 +85,10 @@ def parse_args() -> argparse.Namespace:
         if newest is None:
             parser.error("no trained model in logs, use --models")
         args.models = [newest]
+    if args.labels is None:
+        args.labels = ["Before training", *map(label_for, args.models)]
+    if len(args.labels) != 1 + len(args.models):
+        parser.error("--labels needs one label for the original and one per model")
     for path in (args.original, *args.models):
         if not path.exists():
             parser.error(f"model not found: {path}")
@@ -192,9 +199,7 @@ def main() -> None:
 
     panels = []
     print(f"\n{args.height_cm} cm platform, peak speed {args.platform_speed:g} m/s")
-    recordings = [("Before training", args.original)]
-    recordings += [(label_for(path), path) for path in args.models]
-    for label, path in recordings:
+    for label, path in zip(args.labels, (args.original, *args.models)):
         load_actor(runner, path, device)
         policy = runner.get_inference_policy(device=device)
         panels.append(record_model(env, policy, label, args))

@@ -10,6 +10,14 @@ The long-term goal is to compare reactive control against predictive control for
 
 ## Training Progress
 
+### Riding a Moving Platform
+
+<img src="media/g1_moving_platform.gif" width="860">
+
+G1 steps onto a 10 cm platform that slides 0.75 m to each side, at up to 1.2 m/s, and rides it. The model trained only on a still platform loses its balance. The model trained on moving platforms learned a wide stance by itself. In simulation, 697 of 700 robots rode the platform to the end, across seven peak speeds from 0 to 1.2 m/s.
+
+This policy is reactive: its steering follows the platform's current position, read from the simulator. It is the baseline for a predictive version.
+
 <table>
 <tr>
 <td align="center" width="50%">
