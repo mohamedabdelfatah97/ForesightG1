@@ -9,6 +9,7 @@ that into what a program on the real robot would receive at that moment:
 - Missing depth pixels and LiDAR points.
 - IMUs: noise and a constant offset per robot.
 - Motor torque: an estimate that is off by a constant factor per joint.
+- Joint encoders: noise, plus the constant offset per joint from Unitree's training.
 
 Where the numbers come from:
 
@@ -18,7 +19,9 @@ Where the numbers come from:
 - IMU noise and offsets: data sheets of the BMI055 (camera) and ICM-40609-D
   (LiDAR). Unitree does not publish them for the pelvis and torso IMUs, so those
   use the BMI055's.
-- LiDAR delay and torque error are our own assumptions.
+- A robot measures its gyro offset while it stands still at power-up. That 90% of
+  it is removed this way is our own assumption, and so are the LiDAR delay, the
+  torque error and the encoder noise.
 
 The policy's present inputs keep the noise that Unitree's training gives them.
 """
@@ -49,6 +52,11 @@ IMUS = {
     "camera": BMI055,
     "lidar": ICM40609,
 }
+
+GYRO_OFFSET_LEFT = 0.1
+
+JOINT_ANGLE_NOISE_RAD = 0.002
+JOINT_SPEED_NOISE_RADPS = 0.1
 
 TORQUE_SCALE_ERROR = 0.10
 TORQUE_NOISE_NM = 0.5
@@ -122,6 +130,9 @@ class SensorReadings:
             for name, model in IMUS.items()
             for kind, (limit, _) in model.items()
         }
+        for (_, kind), imu_offset in self._imu_offsets.items():
+            if kind == "gyro":
+                imu_offset *= GYRO_OFFSET_LEFT
         num_motors = env.scene["robot"].data.actuator_force.shape[1]
         self._torque_scale = 1.0 + offset(TORQUE_SCALE_ERROR, num_motors)
 
@@ -216,3 +227,13 @@ class SensorReadings:
         true_value = self.env.scene["robot"].data.actuator_force
         noise = torch.randn_like(true_value) * TORQUE_NOISE_NM
         return true_value * self._torque_scale + noise
+
+    def joint_angles(self) -> torch.Tensor:
+        """Joint angles in rad, (robots, joints)."""
+        true_value = self.env.scene["robot"].data.joint_pos_biased
+        return true_value + torch.randn_like(true_value) * JOINT_ANGLE_NOISE_RAD
+
+    def joint_speeds(self) -> torch.Tensor:
+        """Joint speeds in rad/s, (robots, joints)."""
+        true_value = self.env.scene["robot"].data.joint_vel
+        return true_value + torch.randn_like(true_value) * JOINT_SPEED_NOISE_RADPS
