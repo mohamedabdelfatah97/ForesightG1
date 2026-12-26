@@ -4,9 +4,12 @@
     python -m foresight_g1.scripts.record_sensors --platform-speed 0 --seconds 8
 
 The video has four panels: the scene, the colour camera, the depth camera and the
-LiDAR's points from above. The policy does not use these sensors yet. The script
-also compares the measured points with the real floor and platform, which shows
-whether the sensors are mounted and scaled correctly. Videos go to
+LiDAR's points from above. The sensor panels show what the robot has received at
+that moment, so they are late, noisy and incomplete. `--perfect` turns that off.
+The policy does not use these sensors yet.
+
+The script also compares perfect measurements with the real floor and platform,
+which shows whether the sensors are mounted and scaled correctly. Videos go to
 logs/sensor_video/.
 """
 
@@ -44,6 +47,7 @@ from foresight_g1.sensors.g1_sensors import (
     depth_points,
     lidar_points,
 )
+from foresight_g1.sensors.readings import SensorReadings
 
 PANEL_WIDTH = 480
 PANEL_HEIGHT = 280
@@ -61,6 +65,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--platform-speed", type=float, default=0.8, metavar="MPS")
     parser.add_argument("--amplitude", type=float, default=0.75, metavar="M")
     parser.add_argument("--seconds", type=float, default=12.0)
+    parser.add_argument(
+        "--perfect", action="store_true", help="no delay, noise or missing data"
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default=None)
     parser.add_argument(
@@ -162,6 +169,10 @@ def main() -> None:
 
     frames = []
     errors = {"depth camera": [], "LiDAR": []}
+    readings = SensorReadings(simulation)
+    ages = {"Depth camera": [], "LiDAR": []}
+    new_readings = {name: 0 for name in ages}
+    missing = {name: [] for name in ages}
     gravity = {name: [] for name in ("pelvis", *IMU_SITES)}
     has_fallen = False
     observations = env.get_observations()
@@ -186,18 +197,38 @@ def main() -> None:
                 )
             )
             for name, values in gravity.items():
-                sensor = "imu_lin_acc" if name == "pelvis" else f"{name}_imu_acc"
-                values.append(simulation.scene[f"robot/{sensor}"].data[0].clone())
+                values.append(readings.imu(name, "acc")[0])
 
-            noisy_points, _ = lidar_points(simulation)
+            readings.update()
+            depth, scan = readings.depth, readings.lidar
+            for name, reading in (("Depth camera", depth), ("LiDAR", scan)):
+                age = reading.age_s[0].item()
+                if np.isinf(age):
+                    continue
+                if not ages[name] or age <= ages[name][-1]:
+                    new_readings[name] += 1
+                ages[name].append(age)
+            if ages["Depth camera"]:
+                missing["Depth camera"].append((depth.value == 0).float().mean().item())
+            if ages["LiDAR"]:
+                # Points into the open sky never return, so leave them out.
+                share = scan.value[0, :, 3].sum() / is_valid[0].sum()
+                missing["LiDAR"].append(1.0 - share.item())
+
+            if args.perfect:
+                colour_shown = simulation.scene["colour_camera"].data.rgb[0]
+                depth_shown = depth_image(simulation, noise=False)[0]
+                points_shown = points[0][is_valid[0]]
+            else:
+                colour_shown = readings.colour.value[0]
+                depth_shown = depth.value[0]
+                points_shown = scan.value[0][scan.value[0, :, 3] > 0, :3]
             panels = (
                 Image.fromarray(simulation.render()),
-                Image.fromarray(
-                    simulation.scene["colour_camera"].data.rgb[0].cpu().numpy()
-                ),
-                depth_panel(depth_image(simulation)[0]),
+                Image.fromarray(colour_shown.cpu().numpy()),
+                depth_panel(depth_shown),
                 lidar_panel(
-                    noisy_points[0][is_valid[0]],
+                    points_shown,
                     lidar.quat_w[0],
                     lidar.pos_w[0, 2].item(),
                 ),
@@ -222,11 +253,21 @@ def main() -> None:
 
     print(f"\nModel: {args.model}")
     print(f"Robot: {'fell' if has_fallen else 'stayed up'}")
-    print("\nMeasured points against the real floor and platform (without noise)")
+    print("\nPerfect points against the real floor and platform")
     for name, values in errors.items():
         error = float(np.median(values))
         verdict = "OK" if error <= MAX_SURFACE_ERROR_M else "WRONG"
         print(f"  {name:<13} {error * 1000:5.1f} mm   {verdict}")
+    print("\nWhat the robot receives")
+    print(f"  {'':<13}{'per second':>11}{'average age':>13}{'oldest':>9}{'missing':>9}")
+    for name, values in ages.items():
+        if not values:
+            continue
+        rate = new_readings[name] / (len(values) * simulation.step_dt)
+        print(
+            f"  {name:<13}{rate:>11.1f}{np.mean(values) * 1000:>10.0f} ms"
+            f"{max(values) * 1000:>6.0f} ms{np.mean(missing[name]):>9.0%}"
+        )
     # While riding, the robot moves with the platform, so only the average counts.
     print(f"\nAverage acceleration, about {GRAVITY_MPS2} m/s2 when balanced")
     for name, values in gravity.items():
@@ -240,6 +281,7 @@ def main() -> None:
         ("speed", robot.data.joint_vel[0, knee], "rad/s"),
         ("acceleration", robot.data.joint_acc[0, knee], "rad/s2"),
         ("torque", robot.data.actuator_force[0, motor], "Nm"),
+        ("torque read", readings.torque()[0, motor], "Nm"),
     ):
         print(f"  {name:<13} {value.item():6.2f} {unit}")
 
