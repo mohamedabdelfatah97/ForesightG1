@@ -51,4 +51,7 @@ def move_platform_sinusoidal(
     # Identity quaternion.
     pose[:, 3] = 1.0
 
-    platform.write_mocap_pose_to_sim(pose)
+    # mjlab 1.2.0 needs explicit environment ids here. Without them the write
+    # fails as soon as there is more than one environment.
+    all_env_ids = torch.arange(env.num_envs, device=env.device)
+    platform.write_mocap_pose_to_sim(pose, env_ids=all_env_ids)
