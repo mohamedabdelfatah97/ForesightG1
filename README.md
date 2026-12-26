@@ -33,6 +33,12 @@ G1 after 10,000 PPO iterations, demonstrating stable commanded locomotion.
 </tr>
 </table>
 
+### Stepping onto a Platform
+
+<img src="media/g1_step_up.gif" width="860">
+
+The same start on a 10 cm platform: the walking model before step-up training, an early step-up model, and the final one after 1,000 more PPO iterations. In a 100-robot simulation test, all 100 stepped up and stood still. G1 gets the ground heights around it from the simulator, with 1 cm of noise. Camera-based sensing comes later.
+
 ---
 
 ## Current Status
