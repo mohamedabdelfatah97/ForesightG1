@@ -46,6 +46,11 @@ BOTH_FEET_DOWN_PERCENT = 95.0
 WALKING_TOLERANCE = 0.10
 
 
+def newest_model() -> Path | None:
+    models = (PROJECT_ROOT / "logs" / "step_up").glob("*/model_*.pt")
+    return max(models, key=lambda path: path.stat().st_mtime, default=None)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", type=Path, help="default: newest in logs/step_up")
@@ -68,10 +73,9 @@ def parse_args() -> argparse.Namespace:
     if args.seconds <= HOLD_TIME_S:
         parser.error(f"--seconds must be more than {HOLD_TIME_S}")
     if args.model is None:
-        models = list((PROJECT_ROOT / "logs" / "step_up").glob("*/model_*.pt"))
-        if not models:
+        args.model = newest_model()
+        if args.model is None:
             parser.error("no trained model in logs/step_up, use --model")
-        args.model = max(models, key=lambda path: path.stat().st_mtime)
     return args
 
 

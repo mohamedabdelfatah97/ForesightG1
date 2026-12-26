@@ -32,7 +32,7 @@ from mjlab.viewer import ViewerConfig
 
 from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_LEVELS_M
 from foresight_g1.scripts.check_approach import CHECKPOINT, PROJECT_ROOT
-from foresight_g1.scripts.check_step_up import load_actor
+from foresight_g1.scripts.check_step_up import load_actor, newest_model
 from foresight_g1.scripts.train_step_up import TASK_ID
 
 
@@ -62,10 +62,10 @@ def parse_args() -> argparse.Namespace:
     )
     args = parser.parse_args()
     if args.models is None:
-        models = list((PROJECT_ROOT / "logs" / "step_up").glob("*/model_*.pt"))
-        if not models:
+        newest = newest_model()
+        if newest is None:
             parser.error("no trained model in logs/step_up, use --models")
-        args.models = [max(models, key=lambda path: path.stat().st_mtime)]
+        args.models = [newest]
     for path in (args.original, *args.models):
         if not path.exists():
             parser.error(f"model not found: {path}")

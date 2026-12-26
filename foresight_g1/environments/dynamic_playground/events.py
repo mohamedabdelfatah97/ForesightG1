@@ -45,3 +45,36 @@ def move_platform_sinusoidal(
         torch.full(shape, y, device=env.device),
         torch.full(shape, y_velocity, device=env.device),
     )
+
+
+def move_platforms_at_speeds(
+    env: "ManagerBasedRlEnv",
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg,
+    amplitude_m: float,
+    peak_speeds_mps: tuple[float, ...],
+) -> None:
+    """Slide the platforms sinusoidally along Y, at a different speed per group.
+
+    The robots are split into one equal group per speed. Within a group every
+    platform is at a different point of its motion, so G1 meets it moving left,
+    moving right and turning around.
+    """
+
+    del env_ids
+
+    t = env.common_step_counter * env.step_dt
+    index = torch.arange(env.num_envs, device=env.device)
+    group = index * len(peak_speeds_mps) // env.num_envs
+    peak_speed = torch.tensor(peak_speeds_mps, device=env.device)[group]
+
+    # Steps of the golden ratio spread the phases evenly for any group size.
+    phase = 2.0 * math.pi * ((index * 0.618034) % 1.0)
+    angle = peak_speed / amplitude_m * t + phase
+
+    # Still platforms stay centred.
+    y = torch.where(peak_speed > 0.0, amplitude_m * torch.sin(angle), 0.0)
+    y_velocity = peak_speed * torch.cos(angle)
+    env.scene[asset_cfg.name].write_joint_state_to_sim(
+        y.unsqueeze(1), y_velocity.unsqueeze(1)
+    )
