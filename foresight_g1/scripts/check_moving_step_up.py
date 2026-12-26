@@ -34,9 +34,8 @@ from foresight_g1.scripts.check_approach import PROJECT_ROOT, strongest_force
 from foresight_g1.scripts.check_step_up import (
     BOTH_FEET_DOWN_PERCENT,
     load_actor,
-    newest_model,
 )
-from foresight_g1.scripts.train_step_up import TASK_ID
+from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
 
 
 # The platform's fastest speed, reached in the middle of each slide.
@@ -49,7 +48,7 @@ RIDE_TIME_S = 5.0
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", type=Path, help="default: newest in logs/step_up")
+    parser.add_argument("--model", type=Path, help="default: newest trained model")
     parser.add_argument("--robots-per-speed", type=int, default=100)
     parser.add_argument(
         "--speeds", type=float, nargs="+", default=PEAK_SPEEDS_MPS, metavar="MPS"
@@ -89,7 +88,7 @@ def parse_args() -> argparse.Namespace:
     if args.model is None:
         args.model = newest_model()
         if args.model is None:
-            parser.error("no trained model in logs/step_up, use --model")
+            parser.error("no trained model in logs, use --model")
     return args
 
 

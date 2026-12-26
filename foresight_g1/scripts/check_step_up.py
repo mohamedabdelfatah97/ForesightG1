@@ -32,7 +32,7 @@ from foresight_g1.scripts.check_approach import (
     PROJECT_ROOT,
     strongest_force,
 )
-from foresight_g1.scripts.train_step_up import TASK_ID, widen_network
+from foresight_g1.scripts.train_step_up import TASK_ID, newest_model, widen_network
 
 
 # A robot succeeds if it never falls and, through the final HOLD_TIME_S, stands
@@ -46,14 +46,9 @@ BOTH_FEET_DOWN_PERCENT = 95.0
 WALKING_TOLERANCE = 0.10
 
 
-def newest_model() -> Path | None:
-    models = (PROJECT_ROOT / "logs" / "step_up").glob("*/model_*.pt")
-    return max(models, key=lambda path: path.stat().st_mtime, default=None)
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", type=Path, help="default: newest in logs/step_up")
+    parser.add_argument("--model", type=Path, help="default: newest trained model")
     parser.add_argument("--original", type=Path, default=CHECKPOINT)
     parser.add_argument("--num-robots", type=int, default=20)
     parser.add_argument(
@@ -75,7 +70,7 @@ def parse_args() -> argparse.Namespace:
     if args.model is None:
         args.model = newest_model()
         if args.model is None:
-            parser.error("no trained model in logs/step_up, use --model")
+            parser.error("no trained model in logs, use --model")
     return args
 
 

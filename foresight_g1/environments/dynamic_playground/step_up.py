@@ -160,6 +160,19 @@ def platform_height_curriculum(
     }
 
 
+def platform_velocity_under(env: ManagerBasedRlEnv, points: torch.Tensor) -> torch.Tensor:
+    """World velocity of the platform under each (x, y) point, zero elsewhere.
+
+    `points` is (robots, points, 2) and the result is (robots, points, 3).
+    """
+    command = env.command_manager.get_term("twist")
+    body = command.platform_body_ids[0]
+    platform = command.platform.data
+    offset = points - platform.body_link_pos_w[:, body, None, :2]
+    over = (offset.abs() < PLATFORM_HALF_SIZE_M).all(dim=-1) & ~command.is_flat[:, None]
+    return platform.body_link_lin_vel_w[:, body, None] * over[..., None]
+
+
 # Observations.
 
 
@@ -190,7 +203,9 @@ def feet_clearance_over_support(
     robot = env.scene[asset_cfg.name]
     command = env.command_manager.get_term(command_name)
     foot_pos = robot.data.site_pos_w[:, asset_cfg.site_ids]
-    foot_speed = robot.data.site_lin_vel_w[:, asset_cfg.site_ids, :2].norm(dim=-1)
+    foot_velocity = robot.data.site_lin_vel_w[:, asset_cfg.site_ids]
+    foot_velocity = foot_velocity - platform_velocity_under(env, foot_pos[..., :2])
+    foot_speed = foot_velocity[..., :2].norm(dim=-1)
 
     body = command.platform_body_ids[0]
     offset = foot_pos[..., :2] - command.platform.data.body_link_pos_w[:, body, None, :2]

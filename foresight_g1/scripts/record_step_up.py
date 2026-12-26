@@ -5,7 +5,8 @@
         logs/step_up/<run>/model_100.pt logs/step_up/<run>/model_299.pt
 
 The original walking model is always the first panel. Every model gets the same
-start. If a robot falls, its panel stops at the fall. Videos go to
+start. With `--platform-speed 1.2` the platform slides from side to side, 1.2 m/s
+at its fastest. If a robot falls, its panel stops at the fall. Videos go to
 logs/step_up_video/.
 """
 
@@ -30,10 +31,13 @@ from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.utils.torch import configure_torch_backends
 from mjlab.viewer import ViewerConfig
 
+from foresight_g1.environments.dynamic_playground.events import (
+    move_platforms_at_speeds,
+)
 from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_LEVELS_M
 from foresight_g1.scripts.check_approach import CHECKPOINT, PROJECT_ROOT
-from foresight_g1.scripts.check_step_up import load_actor, newest_model
-from foresight_g1.scripts.train_step_up import TASK_ID
+from foresight_g1.scripts.check_step_up import load_actor
+from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
 
 
 PANEL_WIDTH = 480
@@ -45,7 +49,7 @@ GIF_WIDTH = 900
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--models", type=Path, nargs="+", help="default: newest in logs/step_up"
+        "--models", type=Path, nargs="+", help="default: newest trained model"
     )
     parser.add_argument("--original", type=Path, default=CHECKPOINT)
     parser.add_argument(
@@ -54,6 +58,16 @@ def parse_args() -> argparse.Namespace:
         choices=[round(level * 100) for level in PLATFORM_LEVELS_M],
         default=10,
     )
+    parser.add_argument(
+        "--platform-speed", type=float, default=0.0, metavar="MPS", help="peak speed"
+    )
+    parser.add_argument(
+        "--amplitude",
+        type=float,
+        default=0.75,
+        metavar="M",
+        help="how far a moving platform slides to each side",
+    )
     parser.add_argument("--seconds", type=float, default=8.0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default=None)
@@ -61,10 +75,12 @@ def parse_args() -> argparse.Namespace:
         "--output", type=Path, default=PROJECT_ROOT / "logs" / "step_up_video"
     )
     args = parser.parse_args()
+    if args.platform_speed < 0.0 or args.amplitude <= 0.0:
+        parser.error("--platform-speed cannot be negative, --amplitude must be positive")
     if args.models is None:
         newest = newest_model()
         if newest is None:
-            parser.error("no trained model in logs/step_up, use --models")
+            parser.error("no trained model in logs, use --models")
         args.models = [newest]
     for path in (args.original, *args.models):
         if not path.exists():
@@ -79,6 +95,8 @@ def label_for(path: Path) -> str:
 
 def record_model(env, policy, label: str, args: argparse.Namespace) -> np.ndarray:
     """Return the labelled frames of one run, as (time, height, width, 3)."""
+    # Every model meets the platform at the same point of its slide.
+    env.unwrapped.common_step_counter = 0
     env.unwrapped.reset(seed=args.seed)
     observations = env.get_observations()
     font = ImageFont.load_default(size=22)
@@ -144,11 +162,20 @@ def main() -> None:
     twist.debug_vis = False
     heights = [round(level * 100) for level in PLATFORM_LEVELS_M]
     twist.start_level = heights.index(args.height_cm)
+    is_moving = args.platform_speed > 0.0
+    motion = env_cfg.events["move_platform"]
+    motion.func = move_platforms_at_speeds
+    motion.params = {
+        "asset_cfg": motion.params["asset_cfg"],
+        "amplitude_m": args.amplitude,
+        "peak_speeds_mps": (args.platform_speed,),
+    }
     env_cfg.viewer = ViewerConfig(
         origin_type=ViewerConfig.OriginType.WORLD,
-        lookat=(1.2, 0.0, 0.55),
-        distance=3.4,
-        azimuth=115.0,
+        lookat=(1.8 if is_moving else 1.2, 0.0, 0.55),
+        # A sliding platform needs a wider view.
+        distance=4.6 if is_moving else 3.4,
+        azimuth=150.0 if is_moving else 115.0,
         elevation=-22.0,
         enable_shadows=False,
         enable_reflections=False,
@@ -164,7 +191,7 @@ def main() -> None:
     runner = load_runner_cls(TASK_ID)(env, asdict(agent_cfg), device=device)
 
     panels = []
-    print(f"\n{args.height_cm} cm platform")
+    print(f"\n{args.height_cm} cm platform, peak speed {args.platform_speed:g} m/s")
     recordings = [("Before training", args.original)]
     recordings += [(label_for(path), path) for path in args.models]
     for label, path in recordings:
