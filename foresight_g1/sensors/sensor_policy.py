@@ -48,7 +48,7 @@ def turn_by(points: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
 class SensorPolicy:
     """Calls the model with sensor-based inputs. Call `update` after every step."""
 
-    def __init__(self, env: RslRlVecEnvWrapper, policy):
+    def __init__(self, env: RslRlVecEnvWrapper, policy=None):
         self.env, self.policy = env.unwrapped, policy
         self.readings = SensorReadings(self.env)
         self.body = BodyStateEstimator(self.env, self.readings)
@@ -103,11 +103,15 @@ class SensorPolicy:
         self.is_holding = is_holding & estimate.found
 
     def __call__(self, observations) -> torch.Tensor:
+        return self.policy(self.observe(observations))
+
+    def observe(self, observations):
+        """Replace the model's exact inputs with the sensor-based ones."""
         observations = observations.clone(recurse=False)
         observations["actor"] = torch.where(
             self.uses_sensors, self.inputs(), observations["actor"]
         )
-        return self.policy(observations)
+        return observations
 
     def inputs(self) -> torch.Tensor:
         """The model's inputs, in the order of `INPUTS`."""

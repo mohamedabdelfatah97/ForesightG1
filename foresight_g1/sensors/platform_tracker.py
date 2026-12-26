@@ -44,12 +44,15 @@ FOOT_RADIUS_M = 0.22
 
 PLATFORM_HEIGHTS_M = (0.05, 0.25)
 MIN_PLATFORM_POINTS = 25
+MIN_INNER_SHARE = 0.7
 # Points this far on the wrong side of the edge are mistakes, not information.
 EDGE_BAND_M = 0.25
 EDGE_NOISE_M = 0.03
 # Neighbouring points share their errors, so a reading counts as this many at most.
 MAX_EDGE_POINTS = 100.0
 FIT_STEPS = 5
+# How uncertain the square is in a direction without a visible edge.
+UNSEEN_EDGE_M = 1.0
 # Errors that all points of one reading share, for example from a wrong tilt.
 READING_NOISE_M = 0.02
 # How far a fit may move the square in directions without a visible edge.
@@ -166,6 +169,7 @@ class PlatformTracker:
     def reset(self, robots: torch.Tensor) -> None:
         """Forget the platform."""
         self.mean[robots] = 0.0
+        self.covariance[robots] = 0.0
         self.slope[robots] = 0.0
         self.floor[robots] = 0.0
         self.misses[robots] = 0.0
@@ -180,12 +184,24 @@ class PlatformTracker:
         self._remember()
         self._use_camera()
         self._use_lidar()
+        self._drop_failed_fits()
 
         estimate = self.estimate
         estimate.centre = self.mean[:, :2].clone()
         estimate.velocity = self.mean[:, 2:4].clone()
         estimate.heading = self.mean[:, 4].clone()
         return estimate
+
+    def _drop_failed_fits(self) -> None:
+        """Search again wherever a fit gave an invalid number."""
+        numbers = [self.mean, self.covariance.flatten(1), self.slope]
+        numbers += [self.floor[:, None], self.estimate.height[:, None]]
+        failed = ~torch.isfinite(torch.cat(numbers, dim=1)).all(dim=1)
+        self.reset(failed)
+        past = self.history["centre"]
+        past.values = past.values.nan_to_num(0.0, 0.0, 0.0)
+        lowest_foot = self.body.state.foot_pos[..., 2].min(dim=1).values
+        self.floor = torch.where(failed, lowest_foot, self.floor)
 
     def centre_at_last_image(self) -> torch.Tensor:
         """Where the platform was when the newest camera image was taken."""
@@ -341,6 +357,7 @@ class PlatformTracker:
             change = weighted.transpose(1, 2) @ error[..., None]
             plane = plane + torch.linalg.solve(matrix, change)[..., 0]
         enough = is_new & (usable.sum(dim=1) > 100)
+        enough &= torch.isfinite(plane).all(dim=1)
         self.slope = torch.where(enough[:, None], plane[:, :2], self.slope)
         self.floor = torch.where(enough, plane[:, 2] - risen, self.floor)
         return enough
@@ -437,11 +454,13 @@ class PlatformTracker:
             change = change - torch.linalg.solve(matrix + hold, vector)
 
         # Uncertainty of this fit. Directions without a visible edge stay unknown.
-        spread = torch.linalg.inv(edge + 0.01 * identity)
+        # The last term must outweigh rounding errors, or this can turn negative.
+        spread = torch.linalg.inv(edge + identity / UNSEEN_EDGE_M**2)
         spread = spread + READING_NOISE_M**2 * identity
         expected = self.covariance[:, measured][:, :, measured] + spread
         certainty = torch.linalg.inv(expected)
-        surprise = (change[:, None] @ certainty @ change[..., None])[:, 0, 0].sqrt()
+        surprise = (change[:, None] @ certainty @ change[..., None])[:, 0, 0]
+        surprise = surprise.clamp(min=0.0).sqrt()
         trust = (MAX_SURPRISE / surprise.clamp(min=1e-6)).clamp(max=1.0)
         cross = self.covariance[:, :, measured]
         gain = cross @ certainty
@@ -526,6 +545,12 @@ class PlatformTracker:
             best_cost = torch.where(is_better, cost, best_cost)
             change = change + torch.stack([0 * heading, 0 * heading, heading], dim=-1)
             best = torch.where(is_better[:, None], change, best)
+
+        # A real platform has no floor points inside it. Noise on bare floor does.
+        local = self._to_platform(offsets - best[:, None, :2], best[:, 2])
+        inner = usable & (local.abs() < 0.8 * PLATFORM_HALF_SIZE_M).all(dim=-1)
+        inner_top = (inner & is_raised).sum(dim=1)
+        robots = robots & (inner_top > MIN_INNER_SHARE * inner.sum(dim=1))
 
         centre = middle + best[:, :2]
         moved = self.mean[:, :2] - self.history["centre"].at(taken)

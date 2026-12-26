@@ -10,13 +10,14 @@ read, never changed.
 
 import argparse
 import copy
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
 import torch
 
-from mjlab.envs import ManagerBasedRlEnv
+from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.utils.os import dump_yaml
@@ -36,20 +37,24 @@ def newest_model(*folders: str) -> Path | None:
     """Newest saved model in these folders of logs/, by default in all of them."""
     models = [
         path
-        for folder in folders or ("step_up", "moving_step_up")
+        for folder in folders or ("step_up", "moving_step_up", "sensor_step_up")
         for path in (PROJECT_ROOT / "logs" / folder).glob("*/model_*.pt")
     ]
     return max(models, key=lambda path: path.stat().st_mtime, default=None)
 
 
 def parse_args(
-    description: str, checkpoint: Path | None, iterations: int, output: Path
+    description: str,
+    checkpoint: Path | None,
+    iterations: int,
+    output: Path,
+    num_envs: int = 4096,
 ) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--checkpoint", type=Path, default=checkpoint)
     parser.add_argument("--resume", type=Path, help="continue one of this task's models")
     parser.add_argument("--iterations", type=int, default=iterations)
-    parser.add_argument("--num-envs", type=int, default=4096)
+    parser.add_argument("--num-envs", type=int, default=num_envs)
     parser.add_argument(
         "--flat-fraction",
         type=float,
@@ -105,7 +110,13 @@ def load_networks(runner, path: Path, device: str, new_input_std: float) -> None
         network.load_state_dict(weights)
 
 
-def train(task_id: str, args: argparse.Namespace, new_input_std: float) -> None:
+def train(
+    task_id: str,
+    args: argparse.Namespace,
+    new_input_std: float,
+    change_cfg: Callable[[ManagerBasedRlEnvCfg], None] | None = None,
+    wrapper: type[RslRlVecEnvWrapper] = RslRlVecEnvWrapper,
+) -> None:
     configure_torch_backends()
     device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
 
@@ -118,6 +129,8 @@ def train(task_id: str, args: argparse.Namespace, new_input_std: float) -> None:
     env_cfg.seed = args.seed
     if args.flat_fraction is not None:
         env_cfg.commands["twist"].flat_fraction = args.flat_fraction
+    if change_cfg is not None:
+        change_cfg(env_cfg)
 
     agent_cfg = load_rl_cfg(task_id)
     agent_cfg.seed = args.seed
@@ -129,7 +142,7 @@ def train(task_id: str, args: argparse.Namespace, new_input_std: float) -> None:
     agent_cfg.algorithm.learning_rate = 1.0e-4
 
     log_dir = args.output / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    env = RslRlVecEnvWrapper(
+    env = wrapper(
         ManagerBasedRlEnv(cfg=env_cfg, device=device),
         clip_actions=agent_cfg.clip_actions,
     )
