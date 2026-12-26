@@ -7,6 +7,7 @@ from src.tasks.velocity.rl import VelocityOnPolicyRunner
 
 from .env_cfg import foresight_g1_dynamic_env_cfg
 from .static_approach import foresight_g1_static_approach_env_cfg
+from .stop_at_edge import foresight_g1_stop_at_edge_env_cfg
 
 
 register_mjlab_task(
@@ -21,6 +22,14 @@ register_mjlab_task(
     task_id="ForesightG1-StaticApproach-v1",
     env_cfg=foresight_g1_static_approach_env_cfg(play=False),
     play_env_cfg=foresight_g1_static_approach_env_cfg(play=True),
+    rl_cfg=unitree_g1_ppo_runner_cfg(),
+    runner_cls=VelocityOnPolicyRunner,
+)
+
+register_mjlab_task(
+    task_id="ForesightG1-StopAtEdge-v1",
+    env_cfg=foresight_g1_stop_at_edge_env_cfg(play=False),
+    play_env_cfg=foresight_g1_stop_at_edge_env_cfg(play=True),
     rl_cfg=unitree_g1_ppo_runner_cfg(),
     runner_cls=VelocityOnPolicyRunner,
 )

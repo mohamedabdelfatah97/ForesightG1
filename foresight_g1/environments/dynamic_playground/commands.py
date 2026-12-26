@@ -1,0 +1,87 @@
+"""Velocity commands that steer G1 to a stop point in front of the platform."""
+
+from dataclasses import dataclass
+
+import torch
+
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
+from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommand
+from mjlab.utils.lab_api.math import wrap_to_pi
+
+
+class StopPointCommand(UniformVelocityCommand):
+    """Walk to a point in front of the platform, face it, then stand still.
+
+    It reads the platform pose straight from the simulator, so this is a
+    privileged controller, not perception. The policy still receives only the
+    usual (vx, vy, yaw rate) command.
+    """
+
+    cfg: "StopPointCommandCfg"
+
+    def __init__(self, cfg: "StopPointCommandCfg", env: ManagerBasedRlEnv):
+        super().__init__(cfg, env)
+        self.platform = env.scene[cfg.platform_name]
+        self.is_holding = torch.zeros(
+            self.num_envs, dtype=torch.bool, device=self.device
+        )
+
+    @property
+    def stop_point_w(self) -> torch.Tensor:
+        """World (x, y) where the pelvis should stop, for every environment."""
+        point = self.platform.data.root_link_pos_w[:, :2].clone()
+        point[:, 0] -= self.cfg.platform_half_length_m + self.cfg.standoff_m
+        return point
+
+    def _resample_command(self, env_ids: torch.Tensor) -> None:
+        # Nothing is random here. Start each episode standing.
+        self.vel_command_b[env_ids] = 0.0
+        self.is_holding[env_ids] = False
+
+    def _update_command(self) -> None:
+        cfg = self.cfg
+        yaw = self.robot.data.heading_w
+        error_w = self.stop_point_w - self.robot.data.root_link_pos_w[:, :2]
+        distance = error_w.norm(dim=1)
+
+        # Stop inside the inner radius. Only walk again if pushed past the
+        # outer one, so G1 does not keep shuffling around the stop point.
+        radius = torch.where(self.is_holding, cfg.resume_radius_m, cfg.stop_radius_m)
+        self.is_holding = distance < radius
+
+        # Slow down on the way in, but never below a speed the policy walks at.
+        speed = (cfg.position_gain * distance).clamp(
+            cfg.min_speed_mps, cfg.max_speed_mps
+        )
+        velocity_w = error_w / distance.clamp(min=1e-6)[:, None] * speed[:, None]
+
+        # Rotate the world velocity into the robot's own frame.
+        cos, sin = torch.cos(yaw), torch.sin(yaw)
+        self.vel_command_b[:, 0] = cos * velocity_w[:, 0] + sin * velocity_w[:, 1]
+        self.vel_command_b[:, 1] = -sin * velocity_w[:, 0] + cos * velocity_w[:, 1]
+
+        # Face the platform (+X).
+        self.vel_command_b[:, 2] = (cfg.yaw_gain * wrap_to_pi(-yaw)).clamp(
+            -cfg.max_yaw_rate_radps, cfg.max_yaw_rate_radps
+        )
+        self.vel_command_b[self.is_holding] = 0.0
+
+
+@dataclass(kw_only=True)
+class StopPointCommandCfg(UniformVelocityCommandCfg):
+    platform_name: str = "moving_platform"
+    platform_half_length_m: float = 0.75
+    standoff_m: float = 0.30
+    """Distance from the pelvis to the platform's near edge when stopped."""
+
+    stop_radius_m: float = 0.05
+    resume_radius_m: float = 0.15
+    position_gain: float = 1.0
+    min_speed_mps: float = 0.2
+    max_speed_mps: float = 0.5
+    yaw_gain: float = 1.0
+    max_yaw_rate_radps: float = 0.5
+
+    def build(self, env: ManagerBasedRlEnv) -> StopPointCommand:
+        return StopPointCommand(self, env)
