@@ -15,7 +15,7 @@ import torch
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
-from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
+from mjlab.utils.lab_api.math import quat_apply_inverse
 from mjlab.utils.torch import configure_torch_backends
 
 from foresight_g1.environments.dynamic_playground.events import (
@@ -27,7 +27,11 @@ from foresight_g1.environments.dynamic_playground.step_up import (
 )
 from foresight_g1.scripts.check_step_up import load_actor
 from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
-from foresight_g1.sensors.body_state import FOOT_BODIES, BodyStateEstimator
+from foresight_g1.sensors.body_state import (
+    FOOT_BODIES,
+    BodyStateEstimator,
+    heading_of,
+)
 from foresight_g1.sensors.g1_sensors import add_g1_sensors
 from foresight_g1.sensors.readings import SensorReadings
 
@@ -59,11 +63,6 @@ def parse_args() -> argparse.Namespace:
     if args.model is None or not args.model.exists():
         parser.error(f"model not found: {args.model}")
     return args
-
-
-def heading_of(quat: torch.Tensor) -> torch.Tensor:
-    forward = quat_apply(quat, quat.new_tensor([[1.0, 0.0, 0.0]]).expand(len(quat), 3))
-    return torch.atan2(forward[:, 1], forward[:, 0])
 
 
 def rms(values: torch.Tensor) -> float:

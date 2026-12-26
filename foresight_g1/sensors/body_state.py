@@ -3,8 +3,10 @@
 It uses only what the real robot has: the pelvis IMU, the joint encoders, the motor
 torques, and the lengths and weights of its own body parts.
 
-- Tilt and heading: the gyro is integrated, and gravity in the accelerometer slowly
-  corrects the tilt. Nothing corrects the heading, so it drifts.
+- Tilt and heading: the gyro is integrated. The floor that the LiDAR sees corrects
+  the tilt, through `correct_tilt`. Without it, gravity in the accelerometer does so
+  slowly, but a platform that speeds up also pushes on the accelerometer. Nothing
+  corrects the heading, so it drifts.
 - Foot contact: the leg's motor torques, minus those that hold the leg itself up,
   give the force on the foot.
 - Movement: a foot that carries weight stands still on its support, so the pelvis
@@ -36,6 +38,8 @@ SOLE_M = (0.04, 0.0, -0.035)
 # Long, because a platform that speeds up and slows down also pushes on the
 # accelerometer. Over one slide to and fro, that averages out.
 TILT_CORRECTION_TIME_S = 8.0
+# The accelerometer takes over again when the floor has not been seen for this long.
+FLOOR_TILT_VALID_S = 0.5
 # A foot counts as down above the first force, and as lifted below the second.
 FOOT_FORCE_ON_N = 60.0
 FOOT_FORCE_OFF_N = 20.0
@@ -44,6 +48,12 @@ FOOT_FORCE_OFF_N = 20.0
 FOOT_FORCE_PER_SPEED = 30.0
 # How quickly the speed follows the legs. The accelerometer fills in between.
 SPEED_CORRECTION_TIME_S = 0.05
+
+
+def heading_of(quat: torch.Tensor) -> torch.Tensor:
+    """Direction of the robot's front, seen from above, in rad."""
+    forward = quat_apply(quat, quat.new_tensor([[1.0, 0.0, 0.0]]).expand(len(quat), 3))
+    return torch.atan2(forward[:, 1], forward[:, 0])
 
 
 class Limb:
@@ -160,6 +170,7 @@ class BodyStateEstimator:
         ]
         num_robots, device = env.num_envs, env.device
         self.up = torch.tensor([0.0, 0.0, 1.0], device=device).expand(num_robots, 3)
+        self.since_floor_s = torch.zeros(num_robots, device=device)
         self.state = BodyState(
             quat=torch.zeros(num_robots, 4, device=device),
             foot_force=torch.zeros(num_robots, 2, device=device),
@@ -177,6 +188,15 @@ class BodyStateEstimator:
         state.foot_down[robots] = True
         state.velocity[robots] = 0.0
         state.position[robots] = 0.0
+        self.since_floor_s[robots] = torch.inf
+
+    def correct_tilt(self, turn: torch.Tensor, robots: torch.Tensor) -> None:
+        """Turn the estimate by small angles about the level x and y axes, in rad."""
+        angle = turn.norm(dim=-1)
+        axis = turn / angle.clamp(min=1e-9)[..., None]
+        quat = quat_mul(quat_from_angle_axis(angle, axis), self.state.quat)
+        self.state.quat = torch.where(robots[:, None], quat, self.state.quat)
+        self.since_floor_s[robots] = 0.0
 
     def update(self, was_reset: torch.Tensor | None = None) -> BodyState:
         if was_reset is not None and was_reset.any():
@@ -189,6 +209,8 @@ class BodyStateEstimator:
         up = quat_apply_inverse(state.quat, self.up)
         measured_up = acc / acc.norm(dim=-1, keepdim=True).clamp(min=1e-6)
         correction = torch.cross(measured_up, up, dim=-1) / TILT_CORRECTION_TIME_S
+        self.since_floor_s = self.since_floor_s + self.step_dt
+        correction = correction * (self.since_floor_s > FLOOR_TILT_VALID_S)[:, None]
         turn = (gyro + correction) * self.step_dt
         angle = turn.norm(dim=-1)
         axis = turn / angle.clamp(min=1e-9)[..., None]

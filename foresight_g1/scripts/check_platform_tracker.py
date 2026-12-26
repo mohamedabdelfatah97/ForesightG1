@@ -21,10 +21,10 @@ from mjlab.utils.torch import configure_torch_backends
 from foresight_g1.environments.dynamic_playground.events import (
     move_platforms_at_speeds,
 )
-from foresight_g1.scripts.check_body_state import BEFORE_FALL_S, heading_of, rms
+from foresight_g1.scripts.check_body_state import BEFORE_FALL_S, rms
 from foresight_g1.scripts.check_step_up import load_actor
 from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
-from foresight_g1.sensors.body_state import BodyStateEstimator
+from foresight_g1.sensors.body_state import BodyStateEstimator, heading_of
 from foresight_g1.sensors.g1_sensors import add_g1_sensors
 from foresight_g1.sensors.platform_tracker import PlatformTracker
 from foresight_g1.sensors.readings import SensorReadings

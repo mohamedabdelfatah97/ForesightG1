@@ -1,12 +1,14 @@
 """Show what the G1's simulated sensors see while it rides a moving platform.
 
     python -m foresight_g1.scripts.record_sensors
-    python -m foresight_g1.scripts.record_sensors --platform-speed 0 --seconds 8
+    python -m foresight_g1.scripts.record_sensors --sensors-only --platform-speed 1.2
 
 The video has four panels: the scene, the colour camera, the depth camera and the
 LiDAR's points from above. The sensor panels show what the robot has received at
 that moment, so they are late, noisy and incomplete. `--perfect` turns that off.
-The policy does not use these sensors yet.
+
+By default the model gets exact simulator values and the sensors only watch. With
+`--sensors-only`, the model gets nothing but what the sensors tell it.
 
 In the LiDAR panel, the green square is where the robot believes the platform is
 now, and the white one is where it really is.
@@ -41,11 +43,10 @@ from foresight_g1.environments.dynamic_playground.events import (
 )
 from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_HALF_SIZE_M
 from foresight_g1.scripts.check_approach import PROJECT_ROOT
-from foresight_g1.scripts.check_body_state import heading_of
 from foresight_g1.scripts.check_step_up import load_actor
 from foresight_g1.scripts.record_step_up import write_mp4
 from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
-from foresight_g1.sensors.body_state import BodyStateEstimator
+from foresight_g1.sensors.body_state import heading_of
 from foresight_g1.sensors.g1_sensors import (
     IMU_SITES,
     add_g1_sensors,
@@ -53,8 +54,7 @@ from foresight_g1.sensors.g1_sensors import (
     depth_points,
     lidar_points,
 )
-from foresight_g1.sensors.platform_tracker import PlatformTracker
-from foresight_g1.sensors.readings import SensorReadings
+from foresight_g1.sensors.sensor_policy import SensorPolicy
 
 PANEL_WIDTH = 480
 PANEL_HEIGHT = 280
@@ -74,6 +74,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seconds", type=float, default=12.0)
     parser.add_argument(
         "--perfect", action="store_true", help="no delay, noise or missing data"
+    )
+    parser.add_argument(
+        "--sensors-only",
+        action="store_true",
+        help="give the model only what the sensors tell it, no exact values",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default=None)
@@ -203,9 +208,11 @@ def main() -> None:
 
     frames = []
     errors = {"depth camera": [], "LiDAR": []}
-    readings = SensorReadings(simulation)
-    body = BodyStateEstimator(simulation, readings)
-    tracker = PlatformTracker(simulation, readings, body)
+    sensor_policy = SensorPolicy(env, policy)
+    readings = sensor_policy.readings
+    if args.sensors_only:
+        sensor_policy.update()
+        policy = sensor_policy
     command = simulation.command_manager.get_term("twist")
     platform, platform_body = command.platform, command.platform_body_ids[0]
     ages = {"Depth camera": [], "LiDAR": []}
@@ -237,9 +244,9 @@ def main() -> None:
             for name, values in gravity.items():
                 values.append(readings.imu(name, "acc")[0])
 
-            readings.update()
-            state = body.update()
-            estimate = tracker.update()
+            sensor_policy.update()
+            state = sensor_policy.body.state
+            estimate = sensor_policy.tracker.estimate
             depth, scan = readings.depth, readings.lidar
             for name, reading in (("Depth camera", depth), ("LiDAR", scan)):
                 age = reading.age_s[0].item()
@@ -308,6 +315,7 @@ def main() -> None:
         raise SystemExit("The robot fell in the first step, so there is no video.")
 
     print(f"\nModel: {args.model}")
+    print(f"Inputs: {'own sensors only' if args.sensors_only else 'exact values'}")
     print(f"Robot: {'fell' if has_fallen else 'stayed up'}")
     print("\nPerfect points against the real floor and platform")
     for name, values in errors.items():

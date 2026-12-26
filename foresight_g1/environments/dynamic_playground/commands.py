@@ -10,6 +10,44 @@ from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommand
 from mjlab.utils.lab_api.math import wrap_to_pi
 
 
+def steer(
+    cfg: "StopPointCommandCfg",
+    offset: torch.Tensor,
+    yaw_error: torch.Tensor,
+    is_at_point: torch.Tensor,
+    is_holding: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return the (vx, vy, yaw rate) command, and the updated two flags.
+
+    `offset` points from the pelvis to the stop point, seen from the robot.
+    `yaw_error` is how far the robot still has to turn left.
+    """
+    distance = offset.norm(dim=1)
+
+    # Stop inside the inner radius. Only walk again if pushed past the
+    # outer one, so G1 does not keep shuffling around the stop point.
+    radius = torch.where(is_at_point, cfg.resume_radius_m, cfg.stop_radius_m)
+    is_at_point = distance < radius
+
+    # Then finish turning before standing still.
+    yaw_limit = torch.where(is_holding, cfg.resume_yaw_rad, cfg.stop_yaw_rad)
+    is_holding = is_at_point & (yaw_error.abs() < yaw_limit)
+
+    # Slow down on the way in, but never below a speed the policy walks at.
+    speed = (cfg.position_gain * distance).clamp(cfg.min_speed_mps, cfg.max_speed_mps)
+    velocity = offset / distance.clamp(min=1e-6)[:, None] * speed[:, None]
+    velocity = velocity * ~is_at_point[:, None]
+
+    # Turning on the spot needs a minimum rate, or the policy just stands.
+    yaw_rate = (cfg.yaw_gain * yaw_error).clamp(
+        -cfg.max_yaw_rate_radps, cfg.max_yaw_rate_radps
+    )
+    turn_rate = yaw_rate.sign() * yaw_rate.abs().clamp(min=cfg.min_turn_rate_radps)
+    yaw_rate = torch.where(is_at_point, turn_rate, yaw_rate)
+    command = torch.cat([velocity, yaw_rate[:, None]], dim=1)
+    return command * ~is_holding[:, None], is_at_point, is_holding
+
+
 class StopPointCommand(UniformVelocityCommand):
     """Walk to a point in front of the platform, face it, then stand still.
 
@@ -44,43 +82,22 @@ class StopPointCommand(UniformVelocityCommand):
         self.is_holding[env_ids] = False
 
     def _update_command(self) -> None:
-        cfg = self.cfg
         yaw = self.robot.data.heading_w
-        error_w = self.stop_point_w - self.robot.data.root_link_pos_w[:, :2]
-        distance = error_w.norm(dim=1)
+        offset_w = self.stop_point_w - self.robot.data.root_link_pos_w[:, :2]
 
-        # Stop inside the inner radius. Only walk again if pushed past the
-        # outer one, so G1 does not keep shuffling around the stop point.
-        radius = torch.where(self.is_at_point, cfg.resume_radius_m, cfg.stop_radius_m)
-        self.is_at_point = distance < radius
-
-        # Then finish turning towards the platform (+X) before standing still.
-        yaw_error = wrap_to_pi(-yaw)
-        yaw_limit = torch.where(
-            self.is_holding, cfg.resume_yaw_rad, cfg.stop_yaw_rad
-        )
-        self.is_holding = self.is_at_point & (yaw_error.abs() < yaw_limit)
-
-        # Slow down on the way in, but never below a speed the policy walks at.
-        speed = (cfg.position_gain * distance).clamp(
-            cfg.min_speed_mps, cfg.max_speed_mps
-        )
-        velocity_w = error_w / distance.clamp(min=1e-6)[:, None] * speed[:, None]
-
-        # Rotate the world velocity into the robot's own frame.
+        # Rotate the world offset into the robot's own frame.
         cos, sin = torch.cos(yaw), torch.sin(yaw)
-        self.vel_command_b[:, 0] = cos * velocity_w[:, 0] + sin * velocity_w[:, 1]
-        self.vel_command_b[:, 1] = -sin * velocity_w[:, 0] + cos * velocity_w[:, 1]
-
-        self.vel_command_b[self.is_at_point, :2] = 0.0
-
-        # Turning on the spot needs a minimum rate, or the policy just stands.
-        yaw_rate = (cfg.yaw_gain * yaw_error).clamp(
-            -cfg.max_yaw_rate_radps, cfg.max_yaw_rate_radps
+        offset = torch.stack(
+            [
+                cos * offset_w[:, 0] + sin * offset_w[:, 1],
+                -sin * offset_w[:, 0] + cos * offset_w[:, 1],
+            ],
+            dim=1,
         )
-        turn_rate = yaw_rate.sign() * yaw_rate.abs().clamp(min=cfg.min_turn_rate_radps)
-        self.vel_command_b[:, 2] = torch.where(self.is_at_point, turn_rate, yaw_rate)
-        self.vel_command_b[self.is_holding] = 0.0
+        # The robot should end up facing +X.
+        self.vel_command_b[:], self.is_at_point, self.is_holding = steer(
+            self.cfg, offset, wrap_to_pi(-yaw), self.is_at_point, self.is_holding
+        )
 
 
 @dataclass(kw_only=True)

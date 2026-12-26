@@ -3,7 +3,7 @@
 It uses only what the robot has measured and its own estimate of its movement:
 
 1. Every reading is placed where the robot was, and how it was tilted, when that
-   reading was taken. The LiDAR's floor points also correct the tilt estimate.
+   reading was taken. The LiDAR's floor points also correct the body's tilt.
 2. Points above the floor belong to the platform. Its size is known, so the square
    is moved until platform points lie inside it and floor points outside.
 3. A Kalman filter combines these fits and carries the position forward to the
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import torch
 
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.utils.lab_api.math import matrix_from_quat
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_from_angle_axis
 
 from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_HALF_SIZE_M
 
@@ -54,9 +54,14 @@ FIT_STEPS = 5
 READING_NOISE_M = 0.02
 # How far a fit may move the square in directions without a visible edge.
 FIT_FREEDOM_M = 0.3
+# Share of the tilt error that every LiDAR scan removes, 10 times per second.
+TILT_GAIN = 0.4
 # A fit that disagrees with the filter by more than this many standard deviations
 # counts for less.
 MAX_SURPRISE = 3.0
+# The platform is lost when this many readings in a row show it somewhere else.
+LOST_READINGS = 3
+LOST_MARGIN_M = 0.15
 
 # What the filter expects between readings.
 PLATFORM_ACCELERATION_MPS2 = 2.0
@@ -149,6 +154,7 @@ class PlatformTracker:
             "lidar_pos": History(zeros(count, 3)),
             "lidar_rot": History(zeros(count, 3, 3)),
         }
+        self.misses = zeros(count)
         self.last_used = {
             name: torch.full((count,), -1, device=env.device) for name in self.mounts
         }
@@ -162,6 +168,7 @@ class PlatformTracker:
         self.mean[robots] = 0.0
         self.slope[robots] = 0.0
         self.floor[robots] = 0.0
+        self.misses[robots] = 0.0
         self.estimate.found[robots] = False
         self.estimate.on_board[robots] = False
         self.estimate.height[robots] = 0.0
@@ -313,11 +320,15 @@ class PlatformTracker:
             centre = centre.expand(-1, len(index), 2)
             parts.append((points, centre, usable))
         points, centre, usable = (torch.cat(values, dim=1) for values in zip(*parts))
-        self._fit_floor(points, usable, taken, is_new)
+        has_floor = self._fit_floor(points, usable, taken, is_new)
         self._fit(self._straighten(points), centre, usable, taken, is_new)
+        self._correct_tilt(has_floor)
 
-    def _fit_floor(self, points, usable, taken, is_new) -> None:
-        """Fit a plane to the floor, ignoring whatever stands on it."""
+    def _fit_floor(self, points, usable, taken, is_new) -> torch.Tensor:
+        """Fit a plane to the floor, ignoring whatever stands on it.
+
+        Returns which robots saw enough of the floor.
+        """
         risen = self.body.state.position[:, 2] - self.history["rise"].at(taken)
         design = torch.cat([points[..., :2], torch.ones_like(points[..., :1])], dim=-1)
         plane = torch.cat([self.slope, (self.floor + risen)[:, None]], dim=-1)
@@ -332,6 +343,25 @@ class PlatformTracker:
         enough = is_new & (usable.sum(dim=1) > 100)
         self.slope = torch.where(enough[:, None], plane[:, :2], self.slope)
         self.floor = torch.where(enough, plane[:, 2] - risen, self.floor)
+        return enough
+
+    def _correct_tilt(self, robots: torch.Tensor) -> None:
+        """Pass part of the floor's slope on to the body's tilt."""
+        part = TILT_GAIN * self.slope * robots[:, None]
+        turn = torch.stack([-part[:, 1], part[:, 0], self._zeros(len(part))], dim=-1)
+        self.body.correct_tilt(turn, robots)
+        self.slope = self.slope - part
+        # Turn the remembered poses too, so late readings do not count it twice.
+        angle = turn.norm(dim=-1)
+        axis = turn / angle.clamp(min=1e-9)[:, None]
+        rotation = matrix_from_quat(quat_from_angle_axis(angle, axis))[:, None]
+        for name in self.mounts:
+            past = self.history[f"{name}_rot"]
+            past.values = rotation @ past.values
+            past = self.history[f"{name}_pos"]
+            past.values = (rotation @ past.values[..., None])[..., 0]
+        past = self.history["feet"]
+        past.values = (rotation[:, None] @ past.values[..., None])[..., 0]
 
     # Fitting the square.
 
@@ -392,7 +422,8 @@ class PlatformTracker:
         is_floor = usable & (height < middle - clear)
 
         offsets = points[..., :2] - centre
-        robots = is_new & found
+        self._notice_loss(points, offsets, is_top, is_new & found)
+        robots = is_new & found & self.estimate.found
         measured = [0, 1, 4]
         identity = torch.eye(3, device=self.device)
         hold = identity / FIT_FREEDOM_M**2
@@ -429,6 +460,19 @@ class PlatformTracker:
         average = (height * inner).sum(dim=1) / count.clamp(min=1)
         better = robots & (count > MIN_PLATFORM_POINTS)
         self.estimate.height += 0.1 * (average - self.estimate.height) * better
+
+    def _notice_loss(self, points, offsets, is_top, robots) -> None:
+        """Start searching again if the platform points are not where expected."""
+        near = is_top & (points[..., :2].norm(dim=-1) < CAMERA_RANGE_M)
+        limit = PLATFORM_HALF_SIZE_M + LOST_MARGIN_M
+        inside = near & (self._to_platform(offsets).abs() < limit).all(dim=-1)
+        count = near.sum(dim=1)
+        enough = robots & (count > MIN_PLATFORM_POINTS)
+        missed = inside.sum(dim=1) < 0.3 * count
+        self.misses = torch.where(enough, (self.misses + 1) * missed, self.misses)
+        is_lost = self.misses >= LOST_READINGS
+        self.misses[is_lost] = 0.0
+        self.estimate.found = self.estimate.found & ~is_lost
 
     def _shift(self, change: torch.Tensor, taken: torch.Tensor) -> None:
         """Correct the filter, and the remembered positions along with it."""
