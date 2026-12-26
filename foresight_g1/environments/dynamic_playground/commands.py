@@ -23,20 +23,24 @@ class StopPointCommand(UniformVelocityCommand):
     def __init__(self, cfg: "StopPointCommandCfg", env: ManagerBasedRlEnv):
         super().__init__(cfg, env)
         self.platform = env.scene[cfg.platform_name]
-        self.is_holding = torch.zeros(
+        self.platform_body_ids, _ = self.platform.find_bodies("moving_platform")
+        self.is_at_point = torch.zeros(
             self.num_envs, dtype=torch.bool, device=self.device
         )
+        self.is_holding = self.is_at_point.clone()
 
     @property
     def stop_point_w(self) -> torch.Tensor:
         """World (x, y) where the pelvis should stop, for every environment."""
-        point = self.platform.data.root_link_pos_w[:, :2].clone()
+        body = self.platform_body_ids[0]
+        point = self.platform.data.body_link_pos_w[:, body, :2].clone()
         point[:, 0] -= self.cfg.platform_half_length_m + self.cfg.standoff_m
         return point
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
         # Nothing is random here. Start each episode standing.
         self.vel_command_b[env_ids] = 0.0
+        self.is_at_point[env_ids] = False
         self.is_holding[env_ids] = False
 
     def _update_command(self) -> None:
@@ -47,8 +51,15 @@ class StopPointCommand(UniformVelocityCommand):
 
         # Stop inside the inner radius. Only walk again if pushed past the
         # outer one, so G1 does not keep shuffling around the stop point.
-        radius = torch.where(self.is_holding, cfg.resume_radius_m, cfg.stop_radius_m)
-        self.is_holding = distance < radius
+        radius = torch.where(self.is_at_point, cfg.resume_radius_m, cfg.stop_radius_m)
+        self.is_at_point = distance < radius
+
+        # Then finish turning towards the platform (+X) before standing still.
+        yaw_error = wrap_to_pi(-yaw)
+        yaw_limit = torch.where(
+            self.is_holding, cfg.resume_yaw_rad, cfg.stop_yaw_rad
+        )
+        self.is_holding = self.is_at_point & (yaw_error.abs() < yaw_limit)
 
         # Slow down on the way in, but never below a speed the policy walks at.
         speed = (cfg.position_gain * distance).clamp(
@@ -61,10 +72,14 @@ class StopPointCommand(UniformVelocityCommand):
         self.vel_command_b[:, 0] = cos * velocity_w[:, 0] + sin * velocity_w[:, 1]
         self.vel_command_b[:, 1] = -sin * velocity_w[:, 0] + cos * velocity_w[:, 1]
 
-        # Face the platform (+X).
-        self.vel_command_b[:, 2] = (cfg.yaw_gain * wrap_to_pi(-yaw)).clamp(
+        self.vel_command_b[self.is_at_point, :2] = 0.0
+
+        # Turning on the spot needs a minimum rate, or the policy just stands.
+        yaw_rate = (cfg.yaw_gain * yaw_error).clamp(
             -cfg.max_yaw_rate_radps, cfg.max_yaw_rate_radps
         )
+        turn_rate = yaw_rate.sign() * yaw_rate.abs().clamp(min=cfg.min_turn_rate_radps)
+        self.vel_command_b[:, 2] = torch.where(self.is_at_point, turn_rate, yaw_rate)
         self.vel_command_b[self.is_holding] = 0.0
 
 
@@ -82,6 +97,9 @@ class StopPointCommandCfg(UniformVelocityCommandCfg):
     max_speed_mps: float = 0.5
     yaw_gain: float = 1.0
     max_yaw_rate_radps: float = 0.5
+    min_turn_rate_radps: float = 0.3
+    stop_yaw_rad: float = 0.05
+    resume_yaw_rad: float = 0.14
 
     def build(self, env: ManagerBasedRlEnv) -> StopPointCommand:
         return StopPointCommand(self, env)

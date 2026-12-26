@@ -15,43 +15,33 @@ def move_platform_sinusoidal(
     env: "ManagerBasedRlEnv",
     env_ids: torch.Tensor | None,
     asset_cfg: SceneEntityCfg,
-    center: tuple[float, float, float],
     amplitude_m: float,
     period_s: float,
+    ramp_s: float = 0.0,
 ) -> None:
-    """Move a mocap platform sinusoidally along the world Y axis."""
+    """Slide the platform sinusoidally along the world Y axis.
+
+    Position and velocity are both written, so contacts see the platform's
+    true surface speed. With `ramp_s`, the motion builds up from standstill.
+    """
 
     del env_ids
-
-    platform = env.scene[asset_cfg.name]
 
     # Simulation time in seconds.
     t = env.common_step_counter * env.step_dt
 
-    # y(t) = center_y + A * sin(2*pi*t/T)
-    y_offset = amplitude_m * math.sin(
-        2.0 * math.pi * t / period_s
+    # y(t) = A * r(t) * sin(w*t), with r(t) rising from 0 to 1 over ramp_s.
+    w = 2.0 * math.pi / period_s
+    ramping = t < ramp_s
+    ramp = t / ramp_s if ramping else 1.0
+    ramp_rate = 1.0 / ramp_s if ramping else 0.0
+    y = amplitude_m * ramp * math.sin(w * t)
+    y_velocity = amplitude_m * (
+        ramp_rate * math.sin(w * t) + ramp * w * math.cos(w * t)
     )
 
-    # Mocap pose format:
-    # [x, y, z, qw, qx, qy, qz]
-    pose = torch.zeros(
-        (env.num_envs, 7),
-        device=env.device,
-        dtype=torch.float32,
+    shape = (env.num_envs, 1)
+    env.scene[asset_cfg.name].write_joint_state_to_sim(
+        torch.full(shape, y, device=env.device),
+        torch.full(shape, y_velocity, device=env.device),
     )
-
-    # Start from each vectorized environment's world origin.
-    pose[:, :3] = env.scene.env_origins
-
-    pose[:, 0] += center[0]
-    pose[:, 1] += center[1] + y_offset
-    pose[:, 2] += center[2]
-
-    # Identity quaternion.
-    pose[:, 3] = 1.0
-
-    # mjlab 1.2.0 needs explicit environment ids here. Without them the write
-    # fails as soon as there is more than one environment.
-    all_env_ids = torch.arange(env.num_envs, device=env.device)
-    platform.write_mocap_pose_to_sim(pose, env_ids=all_env_ids)

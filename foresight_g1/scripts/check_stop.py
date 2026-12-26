@@ -31,14 +31,15 @@ from foresight_g1.scripts.check_approach import (
 
 TASK_ID = "ForesightG1-StopAtEdge-v1"
 
-# Success means all of these, fixed before any run was measured:
-# no fall, no foot on the platform, and through the final HOLD_TIME_S the
-# pelvis stays within POSITION_TOLERANCE_M of the stop point and moves less
-# than HOLD_DRIFT_M.
+# Success means all of these: no fall, no foot on the platform, and through the
+# final HOLD_TIME_S the pelvis stays within POSITION_TOLERANCE_M of the stop
+# point, moves less than HOLD_DRIFT_M and faces the platform within
+# YAW_TOLERANCE_DEG.
 SUCCESS_RATE_TARGET = 0.9
 HOLD_TIME_S = 2.0
 POSITION_TOLERANCE_M = 0.15
 HOLD_DRIFT_M = 0.05
+YAW_TOLERANCE_DEG = 10.0
 
 
 def parse_args() -> argparse.Namespace:
@@ -94,6 +95,8 @@ def summarize_robot(
         result["outcome"] = "stopped in the wrong place"
     elif result["hold_drift_m"] > HOLD_DRIFT_M:
         result["outcome"] = "did not stand still"
+    elif abs(result["final_yaw_deg"]) > YAW_TOLERANCE_DEG:
+        result["outcome"] = "not facing the platform"
     else:
         result["outcome"] = "stopped before the edge"
     return result

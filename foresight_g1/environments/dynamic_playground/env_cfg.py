@@ -4,6 +4,7 @@ import mujoco
 
 from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs import mdp as envs_mdp
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
@@ -13,13 +14,24 @@ from .events import move_platform_sinusoidal
 
 
 def get_platform_spec() -> mujoco.MjSpec:
-    """Create the ForesightG1 moving platform."""
+    """Create the ForesightG1 moving platform.
+
+    The platform slides on a joint, so it has a real velocity and friction
+    carries whatever stands on it. A mocap body has no velocity in MuJoCo and
+    would slide away underneath its load.
+    """
 
     spec = mujoco.MjSpec()
 
     body = spec.worldbody.add_body(
         name="moving_platform",
-        mocap=True,
+        gravcomp=1.0,
+    )
+
+    body.add_joint(
+        name="moving_platform_slide",
+        type=mujoco.mjtJoint.mjJNT_SLIDE,
+        axis=(0.0, 1.0, 0.0),
     )
 
     body.add_geom(
@@ -27,8 +39,13 @@ def get_platform_spec() -> mujoco.MjSpec:
         type=mujoco.mjtGeom.mjGEOM_BOX,
 
         # MuJoCo box sizes are HALF-extents:
-        # 1.5 m x 1.5 m x 0.10 m platform.
-        size=(0.75, 0.75, 0.05),
+        # 1.5 m x 1.5 m platform with its top at z = 0.10 m. The underside
+        # sits 2 mm above the floor so the two never rub.
+        size=(0.75, 0.75, 0.049),
+        pos=(0.0, 0.0, 0.001),
+
+        # Heavy enough that a robot on top does not disturb its motion.
+        mass=1000.0,
 
         rgba=(0.20, 0.45, 0.85, 1.0),
     )
@@ -70,9 +87,18 @@ def foresight_g1_dynamic_env_cfg(
         mode="step",
         params={
             "asset_cfg": SceneEntityCfg("moving_platform"),
-            "center": (2.0, 0.0, 0.05),
             "amplitude_m": 0.75,
             "period_s": 4.0,
+        },
+    )
+
+    # Put the platform's base in the right place in every environment.
+    cfg.events["place_platform"] = EventTermCfg(
+        func=envs_mdp.reset_root_state_uniform,
+        mode="reset",
+        params={
+            "pose_range": {},
+            "asset_cfg": SceneEntityCfg("moving_platform"),
         },
     )
 

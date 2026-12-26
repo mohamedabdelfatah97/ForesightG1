@@ -95,6 +95,7 @@ class Recorder:
         self.origins = env.scene.env_origins.clone()
         self.robot = env.scene["robot"]
         self.platform = env.scene["moving_platform"]
+        self.platform_body_ids, _ = self.platform.find_bodies("moving_platform")
         self.sole_ids, _ = self.robot.find_sites(
             ("left_foot", "right_foot"), preserve_order=True
         )
@@ -113,7 +114,9 @@ class Recorder:
             - self.origins[:, 2:3],
             "ground_n": ground.norm(dim=-1),
             "platform_force": platform,
-            "platform_position": self.platform.data.root_link_pos_w
+            "platform_position": self.platform.data.body_link_pos_w[
+                :, self.platform_body_ids[0]
+            ]
             - self.origins,
             "command": self.env.command_manager.get_command("twist"),
         }
