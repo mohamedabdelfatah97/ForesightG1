@@ -15,7 +15,7 @@ now, and the white one is where it really is.
 
 The script also compares perfect measurements with the real floor and platform,
 which shows whether the sensors are mounted and scaled correctly. Videos go to
-logs/sensor_video/.
+logs/sensor_video/, together with the robot's movements in motion.npz.
 """
 
 import argparse
@@ -44,6 +44,7 @@ from foresight_g1.environments.dynamic_playground.events import (
 from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_HALF_SIZE_M
 from foresight_g1.scripts.check_approach import PROJECT_ROOT
 from foresight_g1.scripts.check_step_up import load_actor
+from foresight_g1.scripts.motion_file import MotionRecorder
 from foresight_g1.scripts.record_step_up import write_mp4
 from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
 from foresight_g1.sensors.body_state import heading_of
@@ -220,6 +221,8 @@ def main() -> None:
     missing = {name: [] for name in ages}
     gravity = {name: [] for name in ("pelvis", *IMU_SITES)}
     has_fallen = False
+    motions = MotionRecorder(simulation)
+    motions.start("own sensors only" if args.sensors_only else "exact values")
     observations = env.get_observations()
     with torch.no_grad():
         for _ in range(round(args.seconds / simulation.step_dt)):
@@ -227,6 +230,7 @@ def main() -> None:
             if dones[0]:
                 has_fallen = True
                 break
+            motions.store()
 
             lidar = simulation.scene["lidar"].data
             points, is_valid = lidar_points(simulation, noise=False)
@@ -353,6 +357,14 @@ def main() -> None:
     run_dir.mkdir(parents=True, exist_ok=False)
     video = run_dir / "sensors.mp4"
     write_mp4(video, np.stack(frames), fps=round(1.0 / simulation.step_dt))
+    motions.finish(has_fallen)
+    motions.save(
+        run_dir / "motion.npz",
+        models=[str(args.model)],
+        platform_speed_mps=args.platform_speed,
+        amplitude_m=args.amplitude,
+        seed=args.seed,
+    )
     print(f"\nSaved to {run_dir}")
     env.close()
 

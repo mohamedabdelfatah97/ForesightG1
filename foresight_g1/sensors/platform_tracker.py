@@ -11,7 +11,7 @@ It uses only what the robot has measured and its own estimate of its movement:
    Once a foot is on the platform, the robot's own steps are enough.
 
 Assuming constant speed corrects for the delay, but it does not foresee that the
-platform will turn around. A predictive version will replace that part.
+platform will turn around. `PlatformForecast` does that.
 """
 
 import math
@@ -62,13 +62,15 @@ TILT_GAIN = 0.4
 # A fit that disagrees with the filter by more than this many standard deviations
 # counts for less.
 MAX_SURPRISE = 3.0
+# Closer than this, G1 keeps the side of the platform that it is walking to.
+CHOOSE_SIDE_BEYOND_M = 1.6
 # The platform is lost when this many readings in a row show it somewhere else.
 LOST_READINGS = 3
 LOST_MARGIN_M = 0.15
 
 # What the filter expects between readings.
-PLATFORM_ACCELERATION_MPS2 = 2.0
-MAX_PLATFORM_SPEED_MPS = 1.5
+PLATFORM_ACCELERATION_MPS2 = 4.0
+MAX_PLATFORM_SPEED_MPS = 2.5
 OWN_SPEED_NOISE_MPS = 0.2
 HEADING_NOISE_RADPS = 0.01
 
@@ -185,12 +187,25 @@ class PlatformTracker:
         self._use_camera()
         self._use_lidar()
         self._drop_failed_fits()
+        self._choose_side()
 
         estimate = self.estimate
         estimate.centre = self.mean[:, :2].clone()
         estimate.velocity = self.mean[:, 2:4].clone()
         estimate.heading = self.mean[:, 4].clone()
         return estimate
+
+    def _choose_side(self) -> None:
+        """Before boarding, face the side of the platform that G1 looks at.
+
+        A square looks the same after a quarter turn, so a fit can settle on a
+        neighbouring side. G1 would then turn away and step on sideways.
+        """
+        distance = self.mean[:, :2].norm(dim=1)
+        is_far = self.estimate.found & (distance > CHOOSE_SIDE_BEYOND_M)
+        towards = torch.atan2(self.mean[:, 1], self.mean[:, 0])
+        quarters = ((towards - self.mean[:, 4]) / (0.5 * math.pi)).round()
+        self.mean[:, 4] += 0.5 * math.pi * quarters * is_far
 
     def _drop_failed_fits(self) -> None:
         """Search again wherever a fit gave an invalid number."""

@@ -92,6 +92,12 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def median(values: torch.Tensor) -> float | None:
+    """The middle value, leaving out robots without one."""
+    values = values[~values.isnan()]
+    return round(float(values.median()), 2) if len(values) > 0 else None
+
+
 def run_model(env: RslRlVecEnvWrapper, policy, args: argparse.Namespace) -> list[dict]:
     """Run every robot once and return one row of results per platform speed."""
     raw_env = env.unwrapped
@@ -104,6 +110,8 @@ def run_model(env: RslRlVecEnvWrapper, policy, args: argparse.Namespace) -> list
     reached = torch.zeros(env.num_envs, dtype=torch.bool)
     arrived = reached.clone()
     rode = alive.clone()
+    first_step_s = torch.full((env.num_envs,), torch.nan)
+    first_step_speed, centred_s = first_step_s.clone(), first_step_s.clone()
     distances, both_feet, platform_speeds = [], [], []
     num_steps = round(args.seconds / step_dt)
     ride_start = num_steps - round(RIDE_TIME_S / step_dt)
@@ -116,9 +124,15 @@ def run_model(env: RslRlVecEnvWrapper, policy, args: argparse.Namespace) -> list
             alive &= ~dones.cpu().bool()
             feet = strongest_force(scene["feet_platform_contact"])[..., 2].cpu()
             on_platform = standing_on_platform(raw_env).cpu()
-            reached |= alive & (feet > FOOT_DOWN_FORCE_N).any(dim=1)
-            arrived |= alive & on_platform
             platform_speeds.append(platform.data.joint_vel[:, 0].abs().cpu())
+            stepped = alive & (feet > FOOT_DOWN_FORCE_N).any(dim=1)
+            time_s = (step + 1) * step_dt
+            is_first = stepped & ~reached
+            first_step_s[is_first] = time_s
+            first_step_speed[is_first] = platform_speeds[-1][is_first]
+            centred_s[alive & on_platform & ~arrived] = time_s
+            reached |= stepped
+            arrived |= alive & on_platform
             if step >= ride_start:
                 rode &= on_platform
                 pelvis = robot.data.root_link_pos_w[:, :2]
@@ -153,6 +167,10 @@ def run_model(env: RslRlVecEnvWrapper, policy, args: argparse.Namespace) -> list
                 "farthest_from_centre_cm": (
                     round(float(farthest_cm[riders].max()), 1) if riders.any() else None
                 ),
+                # Half of the robots were faster than this.
+                "first_step_s": median(first_step_s[group]),
+                "first_step_platform_speed_mps": median(first_step_speed[group]),
+                "reached_centre_s": median(centred_s[riders]),
             }
         )
     return rows

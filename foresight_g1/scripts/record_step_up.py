@@ -7,7 +7,7 @@
 The original walking model is always the first panel. Every model gets the same
 start. With `--platform-speed 1.2` the platform slides from side to side, 1.2 m/s
 at its fastest. If a robot falls, its panel stops at the fall. Videos go to
-logs/step_up_video/.
+logs/step_up_video/, together with the robots' movements in motion.npz.
 """
 
 import argparse
@@ -37,6 +37,7 @@ from foresight_g1.environments.dynamic_playground.events import (
 from foresight_g1.environments.dynamic_playground.step_up import PLATFORM_LEVELS_M
 from foresight_g1.scripts.check_approach import CHECKPOINT, PROJECT_ROOT
 from foresight_g1.scripts.check_step_up import load_actor
+from foresight_g1.scripts.motion_file import MotionRecorder
 from foresight_g1.scripts.train_step_up import TASK_ID, newest_model
 
 
@@ -100,8 +101,11 @@ def label_for(path: Path) -> str:
     return f"After {iteration} iterations" if iteration.isdigit() else path.stem
 
 
-def record_model(env, policy, label: str, args: argparse.Namespace) -> np.ndarray:
+def record_model(
+    env, policy, label: str, args: argparse.Namespace, motion: MotionRecorder
+) -> np.ndarray:
     """Return the labelled frames of one run, as (time, height, width, 3)."""
+    motion.start(label)
     # Every model meets the platform at the same point of its slide.
     env.unwrapped.common_step_counter = 0
     env.unwrapped.reset(seed=args.seed)
@@ -123,9 +127,11 @@ def record_model(env, policy, label: str, args: argparse.Namespace) -> np.ndarra
                     stroke_fill="black",
                 )
                 frame = np.asarray(image)
+                motion.store()
                 observations, _, dones, _ = env.step(policy(observations))
                 fell = bool(dones[0])
             frames.append(frame)
+    motion.finish(fell)
     print(f"  {label}: {'fell' if fell else 'stayed up'}")
     return np.stack(frames)
 
@@ -198,11 +204,12 @@ def main() -> None:
     runner = load_runner_cls(TASK_ID)(env, asdict(agent_cfg), device=device)
 
     panels = []
+    motions = MotionRecorder(env.unwrapped)
     print(f"\n{args.height_cm} cm platform, peak speed {args.platform_speed:g} m/s")
     for label, path in zip(args.labels, (args.original, *args.models)):
         load_actor(runner, path, device)
         policy = runner.get_inference_policy(device=device)
-        panels.append(record_model(env, policy, label, args))
+        panels.append(record_model(env, policy, label, args, motions))
     frames = np.concatenate(panels, axis=2)
 
     run_dir = args.output / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -210,6 +217,13 @@ def main() -> None:
     video = run_dir / "step_up.mp4"
     write_mp4(video, frames, fps=round(1.0 / env.unwrapped.step_dt))
     write_gif(run_dir / "step_up.gif", video, frames.shape[2])
+    motions.save(
+        run_dir / "motion.npz",
+        models=[str(path) for path in (args.original, *args.models)],
+        platform_speed_mps=args.platform_speed,
+        amplitude_m=args.amplitude,
+        seed=args.seed,
+    )
     print(f"\nSaved to {run_dir}")
     env.close()
 

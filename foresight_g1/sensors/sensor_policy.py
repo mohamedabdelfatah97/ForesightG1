@@ -8,6 +8,9 @@ them is rebuilt from the robot's own sensors:
 - steering command and ground heights: `PlatformTracker`
 
 The step rhythm and the last action are the controller's own, so they stay.
+
+G1 normally walks towards where the platform is now. With another `aim`, it walks to
+where the platform will be. The model itself is the same.
 """
 
 import torch
@@ -17,11 +20,13 @@ from mjlab.tasks.velocity import mdp
 from mjlab.utils.lab_api.math import quat_apply_inverse, wrap_to_pi
 
 from foresight_g1.environments.dynamic_playground.commands import steer
+from foresight_g1.environments.dynamic_playground.events import platform_motion_at
 from foresight_g1.environments.dynamic_playground.step_up import (
     NOMINAL_PELVIS_HEIGHT_M,
     PLATFORM_HALF_SIZE_M,
 )
 
+from .boarding import EXACT_FUTURE, REACTIVE, BoardingPlanner, turned
 from .body_state import BodyStateEstimator, heading_of
 from .platform_tracker import PlatformTracker
 from .readings import SensorReadings
@@ -48,7 +53,7 @@ def turn_by(points: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
 class SensorPolicy:
     """Calls the model with sensor-based inputs. Call `update` after every step."""
 
-    def __init__(self, env: RslRlVecEnvWrapper, policy=None):
+    def __init__(self, env: RslRlVecEnvWrapper, policy=None, aim: str = REACTIVE):
         self.env, self.policy = env.unwrapped, policy
         self.readings = SensorReadings(self.env)
         self.body = BodyStateEstimator(self.env, self.readings)
@@ -57,6 +62,17 @@ class SensorPolicy:
         self.is_at_point = torch.zeros(num_robots, dtype=torch.bool, device=device)
         self.is_holding = self.is_at_point.clone()
         self.command = torch.zeros(num_robots, 3, device=device)
+
+        self.planner = None
+        if aim != REACTIVE:
+            self.planner = BoardingPlanner(
+                aim,
+                self.env.command_manager.get_term("twist").cfg,
+                num_robots,
+                self.env.step_dt,
+                device,
+                self._true_slide if aim == EXACT_FUTURE else None,
+            )
 
         manager = self.env.observation_manager
         names = tuple(manager.active_terms["actor"])
@@ -97,10 +113,31 @@ class SensorPolicy:
             self.is_at_point,
             self.is_holding,
         )
+        if self.planner is not None:
+            self.command = self.planner.update(
+                self.command, state, heading, estimate, was_reset
+            )
         # Stand still until the platform has been seen.
         self.command = self.command * estimate.found[:, None]
         self.is_at_point = is_at_point & estimate.found
         self.is_holding = is_holding & estimate.found
+
+    def _true_slide(self, ahead_s: torch.Tensor) -> torch.Tensor:
+        """How far the platform really moves, which only the simulator knows.
+
+        For platforms that `move_platforms_at_speeds` moves. The result is (robots,
+        times, 2), in the level frame of the robot's own estimate.
+        """
+        params = self.env.cfg.events["move_platform"].params
+        motion = params["amplitude_m"], params["peak_speeds_mps"]
+        now = self.env.common_step_counter * self.env.step_dt
+        times = (now + ahead_s).expand(self.env.num_envs, -1)
+        y, _ = platform_motion_at(times, *motion)
+        start, _ = platform_motion_at(torch.full_like(times, now), *motion)
+        slide = torch.stack([torch.zeros_like(y), y - start], dim=-1)
+        robot = self.env.scene["robot"].data
+        drift = heading_of(self.body.state.quat) - heading_of(robot.root_link_quat_w)
+        return turned(slide, drift)
 
     def __call__(self, observations) -> torch.Tensor:
         return self.policy(self.observe(observations))

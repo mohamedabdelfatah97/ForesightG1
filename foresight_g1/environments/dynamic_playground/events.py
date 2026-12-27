@@ -63,18 +63,29 @@ def move_platforms_at_speeds(
 
     del env_ids
 
-    t = env.common_step_counter * env.step_dt
-    index = torch.arange(env.num_envs, device=env.device)
-    group = index * len(peak_speeds_mps) // env.num_envs
-    peak_speed = torch.tensor(peak_speeds_mps, device=env.device)[group]
+    time_s = torch.full(
+        (env.num_envs, 1), env.common_step_counter * env.step_dt, device=env.device
+    )
+    y, y_velocity = platform_motion_at(time_s, amplitude_m, peak_speeds_mps)
+    env.scene[asset_cfg.name].write_joint_state_to_sim(y, y_velocity)
+
+
+def platform_motion_at(
+    time_s: torch.Tensor, amplitude_m: float, peak_speeds_mps: tuple[float, ...]
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Position and speed along Y in `move_platforms_at_speeds`.
+
+    `time_s` is (robots, times), and so are both results.
+    """
+    num_robots, device = len(time_s), time_s.device
+    index = torch.arange(num_robots, device=device)
+    group = index * len(peak_speeds_mps) // num_robots
+    peak_speed = torch.tensor(peak_speeds_mps, device=device)[group, None]
 
     # Steps of the golden ratio spread the phases evenly for any group size.
-    phase = 2.0 * math.pi * ((index * 0.618034) % 1.0)
-    angle = peak_speed / amplitude_m * t + phase
+    phase = 2.0 * math.pi * ((index * 0.618034) % 1.0)[:, None]
+    angle = peak_speed / amplitude_m * time_s + phase
 
     # Still platforms stay centred.
     y = torch.where(peak_speed > 0.0, amplitude_m * torch.sin(angle), 0.0)
-    y_velocity = peak_speed * torch.cos(angle)
-    env.scene[asset_cfg.name].write_joint_state_to_sim(
-        y.unsqueeze(1), y_velocity.unsqueeze(1)
-    )
+    return y, peak_speed * torch.cos(angle)
