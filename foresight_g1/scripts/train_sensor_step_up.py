@@ -36,9 +36,11 @@ EXACT_EVERY = 5
 class SensorEnv(RslRlVecEnvWrapper):
     """The training environment, seen through the robot's own sensors."""
 
+    foresight = True
+
     def __init__(self, env: ManagerBasedRlEnv, clip_actions: float | None = None):
         super().__init__(env, clip_actions)
-        self.sensors = SensorPolicy(self)
+        self.sensors = SensorPolicy(self, foresight=self.foresight)
         index = torch.arange(self.num_envs, device=self.device)
         self.sensors.keep_exact(index % EXACT_EVERY == 0, INPUTS)
         # Flat-ground robots have no platform to walk to. They follow random commands.

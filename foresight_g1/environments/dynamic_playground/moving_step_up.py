@@ -49,7 +49,7 @@ class MovingStepUpCommand(StepUpCommand):
 
     def __init__(self, cfg: "MovingStepUpCommandCfg", env: ManagerBasedRlEnv):
         super().__init__(cfg, env)
-        self.speeds_mps = torch.tensor(SPEED_LEVELS_MPS, device=self.device)
+        self.speeds_mps = torch.tensor(cfg.speed_levels_mps, device=self.device)
         # The level a robot has worked up to, and the one it is on right now.
         self.best_level = torch.full(
             (self.num_envs,),
@@ -58,7 +58,7 @@ class MovingStepUpCommand(StepUpCommand):
             dtype=torch.long,
         )
         self.speed_level = self.best_level.clone()
-        self.success_rate = torch.zeros(len(SPEED_LEVELS_MPS), device=self.device)
+        self.success_rate = torch.zeros(len(cfg.speed_levels_mps), device=self.device)
         self.phase = 2.0 * math.pi * torch.rand(self.num_envs, device=self.device)
 
     @property
@@ -77,6 +77,7 @@ class MovingStepUpCommand(StepUpCommand):
 class MovingStepUpCommandCfg(StepUpCommandCfg):
     start_level: int = len(PLATFORM_LEVELS_M) - 1
     start_speed_level: int = 3
+    speed_levels_mps: tuple[float, ...] = SPEED_LEVELS_MPS
 
     def build(self, env: ManagerBasedRlEnv) -> MovingStepUpCommand:
         return MovingStepUpCommand(self, env)
@@ -132,7 +133,8 @@ def platform_speed_curriculum(
     best = command.best_level[ids]
     at_best = level == best
     best = best + torch.where(success, 1, -1) * at_best
-    best = best.clamp(0, len(SPEED_LEVELS_MPS) - 1)
+    top_level = len(command.speeds_mps) - 1
+    best = best.clamp(0, top_level)
     command.best_level[ids] = best
 
     any_speed = (torch.rand(len(ids), device=env.device) * (best + 1)).long()
@@ -143,12 +145,14 @@ def platform_speed_curriculum(
     zero = torch.zeros((), device=env.device)
     return {
         "platform_speed_mps": command.speeds_mps[best_levels].mean(),
-        "at_full_speed": (best_levels == len(SPEED_LEVELS_MPS) - 1).float().mean(),
+        "at_full_speed": (best_levels == top_level).float().mean(),
         "success": success.float().mean() if len(ids) > 0 else zero,
         "standing_still": still.float().mean() if len(ids) > 0 else zero,
         **{
             f"success_at_{speed:.1f}_mps": rate
-            for speed, rate in zip(SPEED_LEVELS_MPS, command.success_rate.clone())
+            for speed, rate in zip(
+                command.cfg.speed_levels_mps, command.success_rate.clone()
+            )
         },
     }
 

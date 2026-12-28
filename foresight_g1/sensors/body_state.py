@@ -149,6 +149,8 @@ class BodyState:
     """(robots, 2, 3): the soles relative to the pelvis, in the level frame."""
     velocity: torch.Tensor
     """(robots, 3): pelvis speed relative to its support, in the level frame."""
+    acceleration: torch.Tensor
+    """(robots, 3): what the accelerometer feels, without gravity, in the level frame."""
     position: torch.Tensor
     """(robots, 3): distance moved relative to the support, in the level frame."""
 
@@ -177,6 +179,7 @@ class BodyStateEstimator:
             foot_down=torch.ones(num_robots, 2, dtype=torch.bool, device=device),
             foot_pos=torch.zeros(num_robots, 2, 3, device=device),
             velocity=torch.zeros(num_robots, 3, device=device),
+            acceleration=torch.zeros(num_robots, 3, device=device),
             position=torch.zeros(num_robots, 3, device=device),
         )
         self.reset(torch.ones(num_robots, dtype=torch.bool, device=device))
@@ -187,6 +190,7 @@ class BodyStateEstimator:
         state.quat[robots] = state.quat.new_tensor([1.0, 0.0, 0.0, 0.0])
         state.foot_down[robots] = True
         state.velocity[robots] = 0.0
+        state.acceleration[robots] = 0.0
         state.position[robots] = 0.0
         self.since_floor_s[robots] = torch.inf
 
@@ -241,6 +245,7 @@ class BodyStateEstimator:
 
         # Movement: the accelerometer first, then a correction from the legs.
         acceleration = quat_apply(state.quat, acc) - GRAVITY_MPS2 * self.up
+        state.acceleration = acceleration
         velocity = state.velocity + acceleration * self.step_dt
         weight = state.foot_force.clamp(min=0.0) * state.foot_down
         total = weight.sum(dim=1, keepdim=True)

@@ -11,10 +11,16 @@ The step rhythm and the last action are the controller's own, so they stay.
 
 G1 normally walks towards where the platform is now. With another `aim`, it walks to
 where the platform will be. The model itself is the same.
+
+Some models have extra inputs, `PLATFORM_AHEAD`: where the platform will be within the
+next second, compared with now. They come from the rhythm that G1 has learned. Without
+`foresight`, G1 only knows the platform's present speed and assumes that it stays.
 """
 
 import torch
 
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.velocity import mdp
 from mjlab.utils.lab_api.math import quat_apply_inverse, wrap_to_pi
@@ -28,6 +34,7 @@ from foresight_g1.environments.dynamic_playground.step_up import (
 
 from .boarding import EXACT_FUTURE, REACTIVE, BoardingPlanner, turned
 from .body_state import BodyStateEstimator, heading_of
+from .platform_forecast import RidingForecast
 from .platform_tracker import PlatformTracker
 from .readings import SensorReadings
 
@@ -42,6 +49,23 @@ INPUTS = (
     "ground_heights",
 )
 
+PLATFORM_AHEAD = "platform_ahead"
+AHEAD_S = (0.2, 0.4, 0.6, 0.8, 1.0)
+# Longer slides within a second are mistakes.
+MAX_SLIDE_M = 2.5
+
+
+def platform_ahead(env) -> torch.Tensor:
+    """Holds the place for the extra inputs, which `SensorPolicy` fills in."""
+    return torch.zeros(env.num_envs, 2 * len(AHEAD_S), device=env.device)
+
+
+def add_platform_ahead(cfg: ManagerBasedRlEnvCfg) -> None:
+    """Give the model the extra inputs. They come last, so the others stay in place."""
+    cfg.observations["actor"].terms[PLATFORM_AHEAD] = ObservationTermCfg(
+        func=platform_ahead
+    )
+
 
 def turn_by(points: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
     """Turn (robots, points, 2) into a frame that is itself turned by `angle`."""
@@ -53,7 +77,13 @@ def turn_by(points: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
 class SensorPolicy:
     """Calls the model with sensor-based inputs. Call `update` after every step."""
 
-    def __init__(self, env: RslRlVecEnvWrapper, policy=None, aim: str = REACTIVE):
+    def __init__(
+        self,
+        env: RslRlVecEnvWrapper,
+        policy=None,
+        aim: str = REACTIVE,
+        foresight: bool = True,
+    ):
         self.env, self.policy = env.unwrapped, policy
         self.readings = SensorReadings(self.env)
         self.body = BodyStateEstimator(self.env, self.readings)
@@ -76,8 +106,13 @@ class SensorPolicy:
 
         manager = self.env.observation_manager
         names = tuple(manager.active_terms["actor"])
-        if names != INPUTS:
+        if names not in (INPUTS, (*INPUTS, PLATFORM_AHEAD)):
             raise ValueError(f"unexpected model inputs: {names}")
+        self.foresight = foresight
+        self.forecast = None
+        if PLATFORM_AHEAD in names:
+            self.forecast = RidingForecast(num_robots, self.env.step_dt, device)
+            self.ahead_s = torch.tensor(AHEAD_S, device=device)
         self.sizes = [shape[0] for shape in manager.group_obs_term_dim["actor"]]
         self.uses_sensors = torch.ones(
             num_robots, sum(self.sizes), dtype=torch.bool, device=device
@@ -100,6 +135,8 @@ class SensorPolicy:
         self.readings.update(was_reset)
         state = self.body.update(was_reset)
         estimate = self.tracker.update(was_reset)
+        if self.forecast is not None:
+            self.forecast.follow(state, estimate, was_reset)
         if was_reset is not None:
             self.is_at_point &= ~was_reset
             self.is_holding &= ~was_reset
@@ -154,7 +191,7 @@ class SensorPolicy:
         """The model's inputs, in the order of `INPUTS`."""
         env, state = self.env, self.body.state
         robot = env.scene["robot"].data
-        return torch.cat(
+        inputs = torch.cat(
             [
                 self.readings.imu("pelvis", "gyro"),
                 quat_apply_inverse(state.quat, -self.body.up),
@@ -167,6 +204,22 @@ class SensorPolicy:
             ],
             dim=-1,
         )
+        if self.forecast is None:
+            return inputs
+        return torch.cat([inputs, self.platform_ahead()], dim=-1)
+
+    def platform_ahead(self) -> torch.Tensor:
+        """How far the platform will have moved after each of `AHEAD_S`, in metres.
+
+        Seen from the robot: ahead and to the left for every moment.
+        """
+        if self.foresight:
+            slide, _ = self.forecast.slide(self.ahead_s)
+        else:
+            slide = self.forecast.velocity()[:, None] * self.ahead_s[:, None]
+        slide = turn_by(slide, heading_of(self.body.state.quat))
+        slide = slide.nan_to_num().clamp(-MAX_SLIDE_M, MAX_SLIDE_M)
+        return slide.flatten(1)
 
     def _phase(self) -> torch.Tensor:
         """The step rhythm: a clock that rests while the robot stands."""

@@ -77,6 +77,11 @@ def parse_args() -> argparse.Namespace:
 
 def print_report(results: dict[str, list[dict]], args: argparse.Namespace) -> None:
     print(f"\nModel: {args.model}")
+    print_table(results, args)
+
+
+def print_table(results: dict[str, list[dict]], args: argparse.Namespace) -> None:
+    """One line per platform speed and version. `args` holds the test's settings."""
     print(
         f"{args.robots_per_speed} robots per line, own sensors only, "
         f"{args.seconds:g} s, sliding {args.amplitude:g} m to each side"
