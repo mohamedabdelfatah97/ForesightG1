@@ -64,6 +64,19 @@ The same task at 1.2 m/s, without any exact values from the simulator. G1 works 
 
 Results are from 100 simulated robots per speed and column. This policy is reactive: it follows where the platform is now. It is the baseline for the predictive version, which comes next.
 
+### 5. Knowing Where the Platform Will Be
+
+G1 now watches the platform, learns its rhythm, and predicts where it will be over the next second. That forecast is a new input of its policy. A reactive twin got the same training, but its input assumes that the platform keeps its present speed. Both started from the model of stage 4 and trained for 500 PPO iterations on platforms up to 2.0 m/s, twice, with different random seeds.
+
+| Platform peak speed | Stage 4 model | Reactive twin (run 1 / run 2) | Predictive (run 1 / run 2) |
+|---|---|---|---|
+| 0.8 m/s | 99% / 98% | 34% / 39% | 80% / 96% |
+| 1.2 m/s | 97% / 97% | 19% / 20% | 94% / 96% |
+| 1.6 m/s | 0% / 0% | 0% / 0% | 28% / 38% |
+| 2.0 m/s | 0% / 0% | 0% / 0% | 0% / 0% |
+
+Each number is the share of 200 simulated robots that rode the platform near its centre for the final 5 s, using only their own sensors. The predictive version is the first to ride at 1.6 m/s. These results do not yet prove that the forecast is the reason: the reactive twin got worse than the model it started from, so its input may have misled it. A version trained without either input will show which it is.
+
 ---
 
 ## Current Status
