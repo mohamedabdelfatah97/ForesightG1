@@ -66,16 +66,32 @@ Results are from 100 simulated robots per speed and column. This policy is react
 
 ### 5. Knowing Where the Platform Will Be
 
-G1 now watches the platform, learns its rhythm, and predicts where it will be over the next second. That forecast is a new input of its policy. A reactive twin got the same training, but its input assumes that the platform keeps its present speed. Both started from the model of stage 4 and trained for 500 PPO iterations on platforms up to 2.0 m/s, twice, with different random seeds.
+G1 now watches the platform, learns its rhythm, and predicts where it will be over the next second. That forecast is a new input of its policy. Three versions got the same 500 PPO iterations on platforms up to 2.0 m/s, starting from the model of stage 4. Only the new input differs:
 
-| Platform peak speed | Stage 4 model | Reactive twin (run 1 / run 2) | Predictive (run 1 / run 2) |
-|---|---|---|---|
-| 0.8 m/s | 99% / 98% | 34% / 39% | 80% / 96% |
-| 1.2 m/s | 97% / 97% | 19% / 20% | 94% / 96% |
-| 1.6 m/s | 0% / 0% | 0% / 0% | 28% / 38% |
-| 2.0 m/s | 0% / 0% | 0% / 0% | 0% / 0% |
+- **Predictive:** the forecast
+- **Reactive:** a guess that the platform keeps its present speed
+- **Plain:** nothing
 
-Each number is the share of 200 simulated robots that rode the platform near its centre for the final 5 s, using only their own sensors. The predictive version is the first to ride at 1.6 m/s. These results do not yet prove that the forecast is the reason: the reactive twin got worse than the model it started from, so its input may have misled it. A version trained without either input will show which it is.
+| Peak speed 1.6 m/s | Iteration 200 | 300 | 400 | 500 |
+|---|---|---|---|---|
+| Plain | 14% | 10% | 0% | 0% |
+| Reactive | 23% | 25% | 2% | 0% |
+| Predictive | 28% | 34% | 40% | 40% |
+
+| Peak speed 1.2 m/s | Iteration 200 | 300 | 400 | 500 |
+|---|---|---|---|---|
+| Plain | 95% | 92% | 30% | 4% |
+| Reactive | 96% | 91% | 33% | 18% |
+| Predictive | 97% | 100% | 96% | 96% |
+
+Each number is the share of 200 simulated robots that rode the platform near its centre for the final 5 s, using only their own sensors. The model of stage 4 rides 97% at 1.2 m/s and none at 1.6 m/s. No version rides at 2.0 m/s.
+
+What this shows, and what it does not:
+
+- Training on faster platforms is enough to ride some platforms at 1.6 m/s, even without a forecast.
+- The predictive version has the best peak, 40% against 25% for the reactive one.
+- Late in the training, the plain and reactive versions start to stay away from the platform. The predictive version does not. The cause is not known yet.
+- The table shows one training run per version. In another run each, the predictive version ended at 28% and the reactive one at 0% at 1.6 m/s. More runs are needed to know how large the difference really is.
 
 ---
 
