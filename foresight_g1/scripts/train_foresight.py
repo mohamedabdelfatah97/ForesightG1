@@ -1,17 +1,19 @@
-"""Train G1 on faster platforms, with or without knowing where the platform will be.
+"""Train G1 on faster platforms, knowing more or less about where they will be.
 
     python -m foresight_g1.scripts.train_foresight predictive
     python -m foresight_g1.scripts.train_foresight reactive
+    python -m foresight_g1.scripts.train_foresight plain
 
-Both continue from the newest model that was trained on the robot's own sensors, for the
-same number of rounds and with the same rewards, robots and platforms, up to 2 m/s. Both
-get the same new inputs, about the platform's next second:
+All continue from the newest model that was trained on the robot's own sensors, for the
+same number of rounds and with the same rewards, robots and platforms, up to 2 m/s. All
+have the same new inputs, about the platform's next second:
 
 - predictive: from the rhythm that G1 has learned, so it knows about the next turn
 - reactive: from the platform's present speed, as if that never changed
+- plain: always zero, to see what the training does without any extra knowledge
 
-Checkpoints and TensorBoard logs go to logs/foresight_predictive/ and
-logs/foresight_reactive/. `check_foresight` compares the two.
+Checkpoints and TensorBoard logs go to logs/foresight_predictive/,
+logs/foresight_reactive/ and logs/foresight_plain/. `check_foresight` compares them.
 """
 
 import sys
@@ -25,18 +27,24 @@ from foresight_g1.scripts.check_approach import PROJECT_ROOT
 from foresight_g1.scripts.train_moving_step_up import PLATFORM_MOTION_STD, TASK_ID
 from foresight_g1.scripts.train_sensor_step_up import SensorEnv, add_sensors
 from foresight_g1.scripts.train_step_up import newest_model, parse_args, train
-from foresight_g1.sensors.sensor_policy import add_platform_ahead
+from foresight_g1.sensors.sensor_policy import AHEAD_SOURCES, add_platform_ahead
 
-VERSIONS = ("predictive", "reactive")
 FASTER_LEVELS_MPS = (1.4, 1.6, 1.8, 2.0)
 
 
 class PredictiveEnv(SensorEnv):
-    foresight = True
+    ahead = "predictive"
 
 
 class ReactiveEnv(SensorEnv):
-    foresight = False
+    ahead = "reactive"
+
+
+class PlainEnv(SensorEnv):
+    ahead = "plain"
+
+
+WRAPPERS = {env.ahead: env for env in (PredictiveEnv, ReactiveEnv, PlainEnv)}
 
 
 def change_cfg(cfg: ManagerBasedRlEnvCfg) -> None:
@@ -47,8 +55,8 @@ def change_cfg(cfg: ManagerBasedRlEnvCfg) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) < 2 or sys.argv[1] not in VERSIONS:
-        sys.exit(f"Say which version to train: {' or '.join(VERSIONS)}")
+    if len(sys.argv) < 2 or sys.argv[1] not in AHEAD_SOURCES:
+        sys.exit(f"Say which version to train: {', '.join(AHEAD_SOURCES)}")
     version = sys.argv.pop(1)
     args = parse_args(
         description=f"Train the {version} version on platforms up to 2 m/s.",
@@ -62,7 +70,7 @@ def main() -> None:
         args,
         new_input_std=PLATFORM_MOTION_STD,
         change_cfg=change_cfg,
-        wrapper=PredictiveEnv if version == "predictive" else ReactiveEnv,
+        wrapper=WRAPPERS[version],
     )
 
 

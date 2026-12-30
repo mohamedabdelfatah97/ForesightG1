@@ -1,10 +1,12 @@
-"""Compare the two models of `train_foresight` on the same platforms.
+"""Compare the models of `train_foresight` on the same platforms.
 
     python -m foresight_g1.scripts.check_foresight
+    python -m foresight_g1.scripts.check_foresight --motions steady random
 
-It takes the newest predictive and the newest reactive model. The robots, their starts,
-the platforms and the sensor errors are the same for both, and both run on the G1's own
-sensors only. The model that both started from runs too, as "before". Results go to
+It takes the newest model of each version. The robots, their starts, the platforms and
+the sensor errors are the same for all, and all run on the G1's own sensors only. The
+model that they started from runs too, as "before". The platforms move in a steady
+rhythm, as in training, or irregularly: see `move_platforms_irregularly`. Results go to
 logs/foresight_check/.
 """
 
@@ -22,7 +24,8 @@ from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.utils.torch import configure_torch_backends
 
 from foresight_g1.environments.dynamic_playground.events import (
-    move_platforms_at_speeds,
+    MOTIONS,
+    move_platforms_irregularly,
 )
 from foresight_g1.scripts.check_approach import PROJECT_ROOT
 from foresight_g1.scripts.check_moving_step_up import RIDE_TIME_S, run_model
@@ -37,6 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for version, folder in (
         ("before", "sensor_step_up"),
+        ("plain", "foresight_plain"),
         ("reactive", "foresight_reactive"),
         ("predictive", "foresight_predictive"),
     ):
@@ -47,6 +51,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--speeds", type=float, nargs="+", default=SPEEDS_MPS, metavar="MPS"
     )
+    parser.add_argument("--motions", nargs="+", choices=MOTIONS, default=["steady"])
     parser.add_argument("--amplitude", type=float, default=0.75, metavar="M")
     parser.add_argument("--seconds", type=float, default=16.0)
     parser.add_argument("--seed", type=int, default=0)
@@ -61,7 +66,7 @@ def parse_args() -> argparse.Namespace:
         parser.error("speeds cannot be negative, and --amplitude must be positive")
     args.models = {
         version: path
-        for version in ("before", "reactive", "predictive")
+        for version in ("before", "plain", "reactive", "predictive")
         if (path := getattr(args, version)) is not None
     }
     if not args.models:
@@ -83,11 +88,12 @@ def main() -> None:
     env_cfg.commands["twist"].flat_fraction = 0.0
     env_cfg.episode_length_s = args.seconds + 1.0
     motion = env_cfg.events["move_platform"]
-    motion.func = move_platforms_at_speeds
+    motion.func = move_platforms_irregularly
     motion.params = {
         "asset_cfg": motion.params["asset_cfg"],
         "amplitude_m": args.amplitude,
         "peak_speeds_mps": tuple(args.speeds),
+        "motion": args.motions[0],
     }
     # The same sensors as in training.
     add_g1_sensors(env_cfg, depth_height_px=36, colour_height_px=4, lidar_points=2000)
@@ -99,28 +105,35 @@ def main() -> None:
     )
     runner = load_runner_cls(TASK_ID)(env, asdict(agent_cfg), device=device)
 
-    results = {}
+    results = {motion: {} for motion in args.motions}
+    move_platform = env.unwrapped.event_manager.get_term_cfg("move_platform")
     for version, path in args.models.items():
-        print(f"Running: {version}")
         load_actor(runner, path, device)
         model = runner.get_inference_policy(device=device)
-        # The same robots, starts, platforms and sensor errors every time.
-        env.unwrapped.common_step_counter = 0
-        env.unwrapped.reset(seed=args.seed)
-        # The first model ignores the new inputs, so their content does not matter.
-        policy = SensorPolicy(env, model, foresight=version == "predictive")
+        for motion in args.motions:
+            print(f"Running: {version}, {motion} platforms")
+            move_platform.params["motion"] = motion
+            # The same robots, starts, platforms and sensor errors every time.
+            env.unwrapped.common_step_counter = 0
+            env.unwrapped.reset(seed=args.seed)
+            # The first model never learned to use the new inputs, so it gets zeros.
+            policy = SensorPolicy(
+                env, model, ahead="plain" if version == "before" else version
+            )
 
-        def act(observations) -> torch.Tensor:
-            # This runs before every step, so new measurements are due.
-            policy.update(env.unwrapped.episode_length_buf == 0)
-            return policy(observations)
+            def act(observations) -> torch.Tensor:
+                # This runs before every step, so new measurements are due.
+                policy.update(env.unwrapped.episode_length_buf == 0)
+                return policy(observations)
 
-        results[version] = run_model(env, act, args)
+            results[motion][version] = run_model(env, act, args)
 
     print()
     for version, path in args.models.items():
         print(f"{version}: {path}")
-    print_table(results, args)
+    for motion in args.motions:
+        print(f"\nPlatform motion: {motion}")
+        print_table(results[motion], args)
 
     run_dir = args.output / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     run_dir.mkdir(parents=True, exist_ok=False)

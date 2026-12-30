@@ -13,8 +13,9 @@ G1 normally walks towards where the platform is now. With another `aim`, it walk
 where the platform will be. The model itself is the same.
 
 Some models have extra inputs, `PLATFORM_AHEAD`: where the platform will be within the
-next second, compared with now. They come from the rhythm that G1 has learned. Without
-`foresight`, G1 only knows the platform's present speed and assumes that it stays.
+next second, compared with now. `ahead` says where they come from: the rhythm that G1
+has learned ("predictive"), the platform's present speed, as if that never changed
+("reactive"), or nothing, so that they stay zero ("plain").
 """
 
 import torch
@@ -50,6 +51,7 @@ INPUTS = (
 )
 
 PLATFORM_AHEAD = "platform_ahead"
+AHEAD_SOURCES = ("predictive", "reactive", "plain")
 AHEAD_S = (0.2, 0.4, 0.6, 0.8, 1.0)
 # Longer slides within a second are mistakes.
 MAX_SLIDE_M = 2.5
@@ -82,7 +84,7 @@ class SensorPolicy:
         env: RslRlVecEnvWrapper,
         policy=None,
         aim: str = REACTIVE,
-        foresight: bool = True,
+        ahead: str = "predictive",
     ):
         self.env, self.policy = env.unwrapped, policy
         self.readings = SensorReadings(self.env)
@@ -108,7 +110,9 @@ class SensorPolicy:
         names = tuple(manager.active_terms["actor"])
         if names not in (INPUTS, (*INPUTS, PLATFORM_AHEAD)):
             raise ValueError(f"unexpected model inputs: {names}")
-        self.foresight = foresight
+        if ahead not in AHEAD_SOURCES:
+            raise ValueError(f"unknown source for the platform's next second: {ahead}")
+        self.ahead = ahead
         self.forecast = None
         if PLATFORM_AHEAD in names:
             self.forecast = RidingForecast(num_robots, self.env.step_dt, device)
@@ -213,7 +217,9 @@ class SensorPolicy:
 
         Seen from the robot: ahead and to the left for every moment.
         """
-        if self.foresight:
+        if self.ahead == "plain":
+            return platform_ahead(self.env)
+        if self.ahead == "predictive":
             slide, _ = self.forecast.slide(self.ahead_s)
         else:
             slide = self.forecast.velocity()[:, None] * self.ahead_s[:, None]
