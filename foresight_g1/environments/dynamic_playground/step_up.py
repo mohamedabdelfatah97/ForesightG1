@@ -251,6 +251,33 @@ def standing_still_bonus(env: ManagerBasedRlEnv) -> torch.Tensor:
     return standing_still(env).float()
 
 
+def is_riding(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """True for robots that stand or walk anywhere on their platform."""
+    command = env.command_manager.get_term("twist")
+    pelvis = env.scene["robot"].data.root_link_pos_w
+    offset = (pelvis[:, :2] - command.stop_point_w).abs()
+    height = pelvis[:, 2] - env.scene.env_origins[:, 2] - command.platform_top
+    force = env.scene["feet_platform_contact"].data.force
+    foot_down = (force[..., 2].abs() > FOOT_DOWN_FORCE_N).any(dim=1)
+    is_over = (offset < PLATFORM_HALF_SIZE_M).all(dim=1) & (height > 0.6)
+    return ~command.is_flat & is_over & foot_down
+
+
+def riding_bonus(env: ManagerBasedRlEnv, centre_std_m: float) -> torch.Tensor:
+    """Half for being on the platform, and up to one closer to its centre."""
+    command = env.command_manager.get_term("twist")
+    pelvis = env.scene["robot"].data.root_link_pos_w[:, :2]
+    distance = (command.stop_point_w - pelvis).norm(dim=1)
+    centred = torch.exp(-(distance / centre_std_m).square())
+    return is_riding(env) * (0.5 + 0.5 * centred)
+
+
+def off_platform_cost(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """One for every step-up robot that is not on its platform."""
+    is_flat = env.command_manager.get_term("twist").is_flat
+    return (~is_flat & ~is_riding(env)).float()
+
+
 # Environment.
 
 

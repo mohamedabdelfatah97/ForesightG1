@@ -12,6 +12,11 @@ have the same new inputs, about the platform's next second:
 - reactive: from the platform's present speed, as if that never changed
 - plain: always zero, to see what the training does without any extra knowledge
 
+With the usual scoring, staying off a fast platform earned more than trying to ride it,
+so G1 learned to stay off. Here riding earns points anywhere on the platform, and
+staying off costs points. The random movements that G1 tries out also shrink during the
+training, because they made fast platforms almost impossible to ride.
+
 Checkpoints and TensorBoard logs go to logs/foresight_predictive/,
 logs/foresight_reactive/ and logs/foresight_plain/. `check_foresight` compares them.
 """
@@ -19,9 +24,14 @@ logs/foresight_reactive/ and logs/foresight_plain/. `check_foresight` compares t
 import sys
 
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.managers.reward_manager import RewardTermCfg
 
 from foresight_g1.environments.dynamic_playground.moving_step_up import (
     SPEED_LEVELS_MPS,
+)
+from foresight_g1.environments.dynamic_playground.step_up import (
+    off_platform_cost,
+    riding_bonus,
 )
 from foresight_g1.scripts.check_approach import PROJECT_ROOT
 from foresight_g1.scripts.train_moving_step_up import PLATFORM_MOTION_STD, TASK_ID
@@ -30,6 +40,9 @@ from foresight_g1.scripts.train_step_up import newest_model, parse_args, train
 from foresight_g1.sensors.sensor_policy import AHEAD_SOURCES, add_platform_ahead
 
 FASTER_LEVELS_MPS = (1.4, 1.6, 1.8, 2.0)
+
+# At the end of the training, random movements have this share of their first size.
+LAST_RANDOM_SHARE = 0.5
 
 
 class PredictiveEnv(SensorEnv):
@@ -52,6 +65,10 @@ def change_cfg(cfg: ManagerBasedRlEnvCfg) -> None:
     add_sensors(cfg)
     cfg.commands["twist"].speed_levels_mps = SPEED_LEVELS_MPS + FASTER_LEVELS_MPS
     add_platform_ahead(cfg)
+    cfg.rewards["riding"] = RewardTermCfg(
+        func=riding_bonus, weight=3.0, params={"centre_std_m": 0.3}
+    )
+    cfg.rewards["off_platform"] = RewardTermCfg(func=off_platform_cost, weight=-1.0)
 
 
 def main() -> None:
@@ -71,6 +88,7 @@ def main() -> None:
         new_input_std=PLATFORM_MOTION_STD,
         change_cfg=change_cfg,
         wrapper=WRAPPERS[version],
+        last_random_share=LAST_RANDOM_SHARE,
     )
 
 

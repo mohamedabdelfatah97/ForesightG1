@@ -110,13 +110,39 @@ def load_networks(runner, path: Path, device: str, new_input_std: float) -> None
         network.load_state_dict(weights)
 
 
+def shrink_random_movements(runner, last_share: float, iterations: int) -> None:
+    """Lower the limit for every joint's random movements after each update."""
+    size = runner.alg.actor.distribution.std_param
+    first_size = size.detach().clone()
+    update = runner.alg.update
+    updates = 0
+
+    def update_and_shrink():
+        nonlocal updates
+        losses = update()
+        updates += 1
+        done = min(updates / iterations, 1.0)
+        limit = first_size * (1.0 - done * (1.0 - last_share))
+        with torch.no_grad():
+            size.copy_(torch.minimum(size, limit))
+        return losses
+
+    runner.alg.update = update_and_shrink
+
+
 def train(
     task_id: str,
     args: argparse.Namespace,
     new_input_std: float,
     change_cfg: Callable[[ManagerBasedRlEnvCfg], None] | None = None,
     wrapper: type[RslRlVecEnvWrapper] = RslRlVecEnvWrapper,
+    last_random_share: float | None = None,
 ) -> None:
+    """Train a task.
+
+    With `last_random_share`, the random movements that G1 tries out shrink steadily
+    to this share of their size at the start.
+    """
     configure_torch_backends()
     device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
 
@@ -155,6 +181,9 @@ def train(
         runner.load(str(args.resume), map_location=device)
     else:
         load_networks(runner, args.checkpoint, device, new_input_std)
+
+    if last_random_share is not None:
+        shrink_random_movements(runner, last_random_share, args.iterations)
 
     dump_yaml(log_dir / "params" / "env.yaml", asdict(env_cfg))
     dump_yaml(log_dir / "params" / "agent.yaml", agent_dict)
